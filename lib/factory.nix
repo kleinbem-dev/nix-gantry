@@ -75,6 +75,7 @@ let
   inboundBlock = lib.optionalString (serverPort > 0) ''
     :443 {
       tls /etc/pki/internal/${name}.crt /etc/pki/internal/${name}.key {
+        protocols tls1.3
         client_auth {
           mode require_and_verify
           trust_pool file {
