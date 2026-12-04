@@ -529,7 +529,7 @@ in
         host.succeed("nix-gantry update")
         host.succeed("test $(nixos-container run demo -- cat /etc/gantry-gen) = v2")
         host.succeed("test $(nixos-container run cache -- cat /etc/gantry-gen) = v2")
-        p2_end = int(host.succeed("systemctl show -P InactiveExitTimestampMonotonic update-container-activate@demo.service").strip())
+        p2_end = int(host.succeed("systemctl show -P ExecMainExitTimestampMonotonic update-container-activate@demo.service").strip())
         p3_start = int(host.succeed("systemctl show -P ExecMainStartTimestampMonotonic update-container-activate@cache.service").strip())
         assert p3_start >= p2_end, f"Phase 3 started ({p3_start}) before Phase 2 ended ({p2_end})"
         host.succeed("test $(readlink -f /var/lib/machines/manual/current) = ${demoClosure}")
