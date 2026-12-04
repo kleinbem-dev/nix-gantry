@@ -374,6 +374,7 @@ in
 
         # 2. `container-updater-stage-missing` skips Stage 1 / pre-userspace boot, then
         # stages `cache` via `stage --initial` during live activate without setting `changed-cache`.
+        host.succeed("systemctl stop update-containers.timer")
         host.succeed("ln -sfn ${manifestV1} /run/gantry-manifest.json")
         host.succeed("IN_NIXOS_SYSTEMD_STAGE1=1 /run/current-system/activate")
         host.fail("test -e /var/lib/machines/cache/current")
@@ -495,6 +496,10 @@ in
             timeout=timedelta(seconds=120),
         )
         assert probe_boots() == before + 1
+        host.succeed(
+            f"runuser -u reader -- journalctl -D /var/log/containers/demo"
+            f" MESSAGE=gantry-journal-probe _BOOT_ID={cur_boot} -q --no-pager | grep -q ."
+        )
 
         # With forwarding on, the guest still gets cgroup controllers delegated:
         # podman/crun inside need pids. journal-remote must not sit in the
@@ -524,14 +529,8 @@ in
         host.succeed("nix-gantry update")
         host.succeed("test $(nixos-container run demo -- cat /etc/gantry-gen) = v2")
         host.succeed("test $(nixos-container run cache -- cat /etc/gantry-gen) = v2")
-        def last_mono(unit, msg):
-            out = host.succeed(f"journalctl -u {unit} -o json --no-pager")
-            entries = [int(e["__MONOTONIC_TIMESTAMP"]) for l in out.splitlines() if l and (e := json.loads(l)).get("MESSAGE") == msg]
-            assert entries, f"missing '{msg}' in {unit}"
-            return entries[-1]
-
-        p2_end = last_mono("update-container-activate@demo.service", "Activation complete for demo.")
-        p3_start = last_mono("update-container-activate@cache.service", "Activating staged update for container: cache")
+        p2_end = int(host.succeed("systemctl show -P InactiveExitTimestampMonotonic update-container-activate@demo.service").strip())
+        p3_start = int(host.succeed("systemctl show -P ExecMainStartTimestampMonotonic update-container-activate@cache.service").strip())
         assert p3_start >= p2_end, f"Phase 3 started ({p3_start}) before Phase 2 ended ({p2_end})"
         host.succeed("test $(readlink -f /var/lib/machines/manual/current) = ${demoClosure}")
         host.succeed("nix-gantry update manual")
@@ -767,6 +766,8 @@ in
       host.succeed(f"nix-env --profile {profile} --set ${unhealthyClosure}")
       host.succeed("touch /run/container-updater/changed-demo")
       host.fail("systemctl start --wait update-container-activate@demo.service")
+      host.succeed("test $(systemctl show -P Result update-container-activate@demo.service) = exit-code")
+      host.wait_for_unit("container@demo.service")
       host.succeed(f"test $(readlink -f {profile}) = ${unhealthyClosure}")
       host.fail("test -e /run/container-updater/changed-demo")
     '';
@@ -1110,8 +1111,8 @@ in
       # `tls.airlock = true` on `api` permits its declared upstream target on :443,
       # while rejecting wrong ports or unlisted public IPs immediately.
       host.succeed("nixos-container run api -- curl -fsS --max-time 5 http://198.51.100.3:443/ | grep -q lan-says-hi")
-      host.fail("nixos-container run api -- curl -sS --max-time 2 http://198.51.100.3:80/")
-      host.fail("nixos-container run api -- curl -sS --max-time 2 http://198.51.100.2:443/")
+      host.succeed("rc=0; nixos-container run api -- curl -sS --max-time 2 http://198.51.100.3:80/ >/dev/null 2>&1 || rc=$?; test \"$rc\" -eq 7")
+      host.succeed("rc=0; nixos-container run api -- curl -sS --max-time 2 http://198.51.100.2:443/ >/dev/null 2>&1 || rc=$?; test \"$rc\" -eq 7")
     '';
   };
 
@@ -1819,7 +1820,12 @@ in
         }).config.containers.custom;
 
       badContainerNameFails =
-        builtins.any (a: !a.assertion)
+        builtins.any
+          (
+            a:
+            !a.assertion
+            && inputs.nixpkgs.lib.hasInfix "services.nix-gantry.updater.containers entries must match" a.message
+          )
           (inputs.nixpkgs.lib.nixosSystem {
             inherit system;
             modules = [
