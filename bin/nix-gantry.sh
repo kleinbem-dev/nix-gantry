@@ -26,7 +26,15 @@ publish_usage() {
   cat <<'EOF'
 Usage:
   nix-gantry publish-manifest --flake-ref <ref> --config <nixosConfiguration> \
-    --system <system> [--substituter <url> ...] [--trusted-public-keys "<key> ..."]
+    --system <system> [--substituter <url> ...] [--trusted-public-keys "<key> ..."] \
+    [--no-build] [-- <nix args>...]
+
+Options:
+  --no-build   Build and download nothing: read each closure from the
+               substituters and keep the containers they hold completely.
+               Needs at least one --substituter.
+  --           Everything after it is passed to nix eval and nix build,
+               e.g. -- --override-input secrets path:./dummy
 EOF
 }
 
@@ -37,29 +45,97 @@ validate_container() {
   fi
 }
 
-# Paths among "$@" that store $1 has; handles both Nix JSON output shapes.
+# `--json` without `--json-format` is deprecated since Nix 2.35; older Nix
+# rejects the flag. Probed against the offline dummy store, in the main shell
+# so the $(...) callers below inherit the answer.
+JSON_ARGS=(--json)
+probe_json_format() {
+  if nix path-info --store dummy:// --json --json-format 1 \
+    /nix/store/00000000000000000000000000000000-probe >/dev/null 2>&1; then
+    JSON_ARGS=(--json --json-format 1)
+  fi
+}
+
+# jq filters over `nix path-info --json`, which is a list of {path, valid} on
+# old Nix and a map of path -> info|null since.
+# shellcheck disable=SC2016 # jq variables, not shell ones
+VALID_PATHS='if type == "array" then .[] | select(.valid != false) | .path
+  else to_entries[] | select(.value != null) | .key end'
+# "P <path>" per path the store has, "R <path>" per reference of those.
+# shellcheck disable=SC2016
+PATHS_AND_REFS='def full: if startswith("/") then . else "/nix/store/" + . end;
+  (if type == "array" then .[] | select(.valid != false) | {p: .path, r: (.references // [])}
+   else to_entries[] | select(.value != null) | {p: .key, r: (.value.references // [])} end)
+  | "P " + (.p | full), (.r[] | "R " + full)'
+
+# Paths among "$@" that store $1 has.
 # Fails if the store cannot be queried; missing paths alone do not fail it.
 present_in() {
   local store=$1
   shift
   nix store info --store "$store" >/dev/null 2>&1 || return 1
-  valid_in "$store" "$@"
+  query_in "$store" "$VALID_PATHS" "$@"
 }
 
-# Nix 2.35+ fails the whole query when one path is missing, so split the
-# paths until each query succeeds or is down to one missing path.
-valid_in() {
-  local store=$1 info half
-  shift
-  if info=$(nix path-info --store "$store" --json "$@" 2>/dev/null); then
-    jq -r 'if type == "array" then .[] | select(.valid != false) | .path
-           else to_entries[] | select(.value != null) | .key end' <<<"$info"
+# jq filter $2 over store $1's info on the paths "$@". Nix 2.35+ fails the
+# whole query when one path is missing, so split the paths until each query
+# succeeds or is down to one missing path.
+query_in() {
+  local store=$1 filter=$2 info half
+  shift 2
+  if info=$(nix path-info --store "$store" "${JSON_ARGS[@]}" "$@" 2>/dev/null); then
+    jq -r "$filter" <<<"$info"
     return 0
   fi
   [ $# -gt 1 ] || return 0
   half=$(($# / 2))
-  valid_in "$store" "${@:1:half}"
-  valid_in "$store" "${@:half+1}"
+  query_in "$store" "$filter" "${@:1:half}"
+  query_in "$store" "$filter" "${@:half+1}"
+}
+
+# Closure of $1 as the substituters "$@" describe it, for a path the local
+# store doesn't have. A path none of them has adds no references; the caller's
+# presence check reports it.
+remote_closure() {
+  local target=$1 s kind p
+  shift
+  local -a frontier=("$target") pending rest next reachable=()
+  local -A seen=(["$target"]=1) found
+
+  for s in "$@"; do
+    if nix store info --store "$s" >/dev/null 2>&1; then
+      reachable+=("$s")
+    fi
+  done
+
+  while [ "${#frontier[@]}" -gt 0 ]; do
+    next=()
+    pending=("${frontier[@]}")
+    for s in "${reachable[@]}"; do
+      [ "${#pending[@]}" -gt 0 ] || break
+      found=()
+      while read -r kind p; do
+        case "$kind" in
+          P) found[$p]=1 ;;
+          R)
+            if [ -z "${seen[$p]:-}" ]; then
+              seen[$p]=1
+              next+=("$p")
+            fi
+            ;;
+        esac
+      done < <(query_in "$s" "$PATHS_AND_REFS" "${pending[@]}")
+      # The next substituter is only asked for what this one lacks.
+      rest=()
+      for p in "${pending[@]}"; do
+        [ -n "${found[$p]:-}" ] || rest+=("$p")
+      done
+      pending=("${rest[@]}")
+    done
+    frontier=("${next[@]}")
+  done
+
+  printf '%s\n' "${!seen[@]}"
 }
 
 verify_sigs() {
@@ -87,13 +163,19 @@ trusted_in() {
 
 # True if every path of $1's closure is in (and, with keys, trusted by) at least
 # one substituter. Returns 2 if paths remain and a substituter was unreachable.
+# $3 = 1 reads the closure from the local store (the path was built here),
+# 0 from the substituters.
 closure_cached() {
-  local target=$1 keys=$2
-  shift 2
+  local target=$1 keys=$2 built=$3
+  shift 3
   local -a substituters=("$@") missing ok unreachable=()
   local closure s out left
 
-  closure=$(nix path-info --recursive "$target") || return 1
+  if [ "$built" -eq 1 ]; then
+    closure=$(nix path-info --recursive "$target") || return 1
+  else
+    closure=$(remote_closure "$target" "${substituters[@]}")
+  fi
   if [ -z "$closure" ]; then
     return 0
   fi
@@ -140,8 +222,8 @@ closure_cached() {
 }
 
 cmd_publish_manifest() {
-  local flake_ref="" config="" system="" trusted_keys=""
-  local -a substituters=() substituter_args=() names=()
+  local flake_ref="" config="" system="" trusted_keys="" build=1
+  local -a substituters=() substituter_args=() names=() nix_args=()
 
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -178,6 +260,15 @@ cmd_publish_manifest() {
         trusted_keys=$2
         shift 2
         ;;
+      --no-build)
+        build=0
+        shift
+        ;;
+      --)
+        shift
+        nix_args=("$@")
+        break
+        ;;
       *)
         echo "publish-manifest: unknown argument '$1'" >&2
         exit 1
@@ -189,11 +280,36 @@ cmd_publish_manifest() {
     echo "publish-manifest: --flake-ref, --config and --system are required" >&2
     exit 1
   fi
+  if [ "$build" -eq 0 ] && [ "${#substituters[@]}" -eq 0 ]; then
+    echo "publish-manifest: --no-build needs at least one --substituter to read closures from" >&2
+    exit 1
+  fi
 
   local config_attr="${flake_ref}#nixosConfigurations.${config}.config.containers"
-  echo "Evaluating container names from ${config_attr}..." >&2
-  local names_json
-  names_json=$(nix eval --json "${config_attr}" --apply builtins.attrNames)
+  # One evaluation for all containers instead of one each. tryEval turns a
+  # container that throws into null; an error it can't catch fails the whole
+  # evaluation, and the containers are then evaluated one by one.
+  # shellcheck disable=SC2016 # Nix interpolation, not shell
+  local paths_expr='cs: builtins.mapAttrs (_: c:
+    let
+      r = builtins.tryEval (
+        let
+          out = "${c.path}";
+          drv = c.path.drvPath or null;
+        in
+        builtins.deepSeq [ out drv ] { inherit out drv; }
+      );
+    in
+    if r.success then r.value else null) cs'
+  local paths_json="" names_json
+  echo "Evaluating containers from ${config_attr}..." >&2
+  if paths_json=$(nix eval --json "${config_attr}" --apply "$paths_expr" "${nix_args[@]}"); then
+    names_json=$(jq -c 'keys' <<<"$paths_json")
+  else
+    echo "Evaluating them together failed; evaluating one by one..." >&2
+    paths_json=""
+    names_json=$(nix eval --json "${config_attr}" --apply builtins.attrNames "${nix_args[@]}")
+  fi
   if [ "$names_json" != "[]" ]; then
     mapfile -t names < <(jq -r '.[]' <<<"$names_json")
   fi
@@ -201,33 +317,51 @@ cmd_publish_manifest() {
   # Pass all extra-substituters in one option; repeated --option keeps only the last.
   if [ "${#substituters[@]}" -gt 0 ]; then
     substituter_args=(--option extra-substituters "${substituters[*]}")
+    probe_json_format
   fi
 
-  local fragment="{}" name path_attr store_path rc
+  local fragment="{}" name path_attr store_path drv installable rc
   for name in "${names[@]}"; do
     path_attr="${flake_ref}#nixosConfigurations.${config}.config.containers.\"${name}\".path"
 
-    echo "Evaluating ${name}..." >&2
-    if ! store_path=$(nix eval --raw "${path_attr}"); then
-      echo "  ${name}: evaluation failed, skipping" >&2
-      continue
+    drv=""
+    if [ -n "$paths_json" ]; then
+      store_path=$(jq -r --arg n "$name" '.[$n].out // empty' <<<"$paths_json")
+      drv=$(jq -r --arg n "$name" '.[$n].drv // empty' <<<"$paths_json")
+      if [ -z "$store_path" ]; then
+        echo "  ${name}: evaluation failed, skipping (nix eval '${path_attr}' shows why)" >&2
+        continue
+      fi
+    else
+      echo "Evaluating ${name}..." >&2
+      if ! store_path=$(nix eval --raw "${path_attr}" "${nix_args[@]}"); then
+        echo "  ${name}: evaluation failed, skipping" >&2
+        continue
+      fi
     fi
     if [[ ! "$store_path" =~ ^/nix/store/[a-z0-9]{32}-[^/]+$ ]]; then
       echo "error: ${name}.path resolved to '${store_path}', not a /nix/store path (pass a factory nixosConfiguration, not a standalone host)" >&2
       exit 1
     fi
 
-    echo "Building ${name}..." >&2
-    nix build --no-link "${path_attr}" "${substituter_args[@]}" || {
-      echo "  ${name}: build failed, skipping" >&2
-      continue
-    }
+    if [ "$build" -eq 1 ]; then
+      echo "Building ${name}..." >&2
+      # The derivation from the evaluation above saves evaluating again.
+      installable=$path_attr
+      if [ -n "$drv" ]; then
+        installable="${drv}^*"
+      fi
+      nix build --no-link "$installable" "${substituter_args[@]}" "${nix_args[@]}" || {
+        echo "  ${name}: build failed, skipping" >&2
+        continue
+      }
+    fi
 
     # Query remote caches directly; the local store already holds what we just built.
     if [ "${#substituters[@]}" -gt 0 ]; then
       echo "Verifying ${name}'s closure is cache-reachable..." >&2
       rc=0
-      closure_cached "$store_path" "$trusted_keys" "${substituters[@]}" || rc=$?
+      closure_cached "$store_path" "$trusted_keys" "$build" "${substituters[@]}" || rc=$?
       if [ "$rc" -eq 2 ]; then
         echo "error: substituter unreachable, not publishing a fragment" >&2
         exit 1

@@ -33,7 +33,8 @@
 #   module-options        eval: services.nix-gantry.{host,updater} wiring,
 #                         activateLast partitioning, pkiDir/DNS/avahi/unfree hygiene.
 #   publish-manifest-cli  sandbox check: nix-gantry CLI subcommands/validation/
-#                         discovery + publish-manifest union, per-path sigs, errors.
+#                         discovery + publish-manifest union, per-path sigs, errors,
+#                         --no-build closure walk, one-by-one eval fallback, -- args.
 #   options-doc-freshness check: docs/OPTIONS.md matches packages.options-doc.
 {
   pkgs,
@@ -1896,74 +1897,116 @@ in
   publish-manifest-cli =
     let
       pkg = self.packages.${system}.nix-gantry;
+      # What each fake cache holds: path -> info. cache-a answers like old Nix
+      # (a list), the others with a path -> info|null map.
+      storePath = n: "/nix/store/0000000000000000000000000000000${n}";
+      info = refs: { references = map storePath refs; };
+      cacheA = {
+        ${storePath "1-good"} = info [
+          "1-good"
+          "2-dep"
+        ];
+        ${storePath "5-partial"} = info [
+          "5-partial"
+          "6-dep2"
+        ];
+        # Unsigned here; cache-b has a signed copy.
+        ${storePath "6-dep2"} = info [ ];
+      };
+      cacheB = {
+        ${storePath "2-dep"} = info [ ];
+        ${storePath "6-dep2"} = info [ ];
+      };
       mockNix = pkgs.writeShellScriptBin "nix" ''
         set -euo pipefail
+        # One line per call: --apply expressions span several.
+        printf '%s\n' "''${*//$'\n'/ }" >> "$NIX_LOG"
         case "$1 $2" in
           "eval --json")
-            if [[ "$3" == *"standalone-host"* ]]; then
-              echo '["standalone"]'
-            else
-              echo '["good","partial-sig","broken-build","uncached"]'
-            fi
+            case "$5" in
+              *attrNames*)
+                echo '["good","partial-sig","broken-build","uncached"]'
+                ;;
+              *)
+                case "$3" in
+                  *standalone-host*)
+                    echo '{"standalone":{"out":"/var/lib/machines/standalone/current","drv":null}}'
+                    ;;
+                  # An error tryEval can't catch: the CLI falls back to one eval each.
+                  *one-by-one*) exit 1 ;;
+                  *)
+                    jq -n '{
+                      good: {out: "${storePath "1-good"}", drv: "${storePath "1-good"}.drv"},
+                      "partial-sig": {out: "${storePath "5-partial"}", drv: "${storePath "5-partial"}.drv"},
+                      "broken-build": {out: "${storePath "4-broken"}", drv: "${storePath "4-broken"}.drv"},
+                      uncached: {out: "${storePath "3-uncached"}", drv: "${storePath "3-uncached"}.drv"},
+                      throws: null
+                    }'
+                    ;;
+                esac
+                ;;
+            esac
             ;;
           "eval --raw")
             case "$3" in
-              *'"standalone"'*) echo "/var/lib/machines/standalone/current" ;;
-              *'"good"'*) echo "/nix/store/00000000000000000000000000000001-good" ;;
-              *'"partial-sig"'*) echo "/nix/store/00000000000000000000000000000005-partial" ;;
-              *'"broken-build"'*) echo "/nix/store/00000000000000000000000000000004-broken" ;;
-              *'"uncached"'*) echo "/nix/store/00000000000000000000000000000003-uncached" ;;
+              *'"good"'*) echo "${storePath "1-good"}" ;;
+              *'"partial-sig"'*) echo "${storePath "5-partial"}" ;;
+              *'"broken-build"'*) echo "${storePath "4-broken"}" ;;
+              *'"uncached"'*) echo "${storePath "3-uncached"}" ;;
               *) exit 1 ;;
             esac
             ;;
           "build --no-link")
             case "$3" in
-              *'"standalone"'* | *'"broken-build"'*) exit 1 ;;
+              *broken*) exit 1 ;;
               *) exit 0 ;;
             esac
             ;;
           "path-info --recursive")
             case "$3" in
               *-good)
-                printf '%s\n' \
-                  "/nix/store/00000000000000000000000000000001-good" \
-                  "/nix/store/00000000000000000000000000000002-dep"
+                printf '%s\n' "${storePath "1-good"}" "${storePath "2-dep"}"
                 ;;
               *-partial)
-                printf '%s\n' \
-                  "/nix/store/00000000000000000000000000000005-partial" \
-                  "/nix/store/00000000000000000000000000000006-dep2"
+                printf '%s\n' "${storePath "5-partial"}" "${storePath "6-dep2"}"
                 ;;
               *-uncached)
-                echo "/nix/store/00000000000000000000000000000003-uncached"
+                echo "${storePath "3-uncached"}"
                 ;;
             esac
             ;;
           "path-info --store")
             store=$3
             shift 4
+            if [ "$1" = --json-format ]; then
+              if [ -n "''${MOCK_OLD_NIX:-}" ]; then
+                echo "error: unrecognised flag '--json-format'" >&2
+                exit 1
+              fi
+              shift 2
+            fi
             case "$store" in
+              dummy://) echo '{}' ;;
               https://down.invalid) exit 1 ;;
               https://cache-strict.example)
                 # Like Nix 2.35+: one missing path fails the whole query.
                 for p in "$@"; do
-                  case "$p" in
-                    *-good | *-partial | *-dep2) ;;
-                    *)
-                      echo "error: path '$p' is not valid" >&2
-                      exit 1
-                      ;;
-                  esac
+                  if ! jq -e --arg p "$p" 'has($p)' ${pkgs.writeText "cache-a.json" (builtins.toJSON cacheA)} >/dev/null; then
+                    echo "error: path '$p' is not valid" >&2
+                    exit 1
+                  fi
                 done
-                jq -n '$ARGS.positional | map({key: ., value: {narSize: 1}}) | from_entries' --args "$@"
+                jq '. as $db | $ARGS.positional | map({key: ., value: $db[.]}) | from_entries' \
+                  ${pkgs.writeText "cache-a.json" (builtins.toJSON cacheA)} --args "$@"
                 ;;
               https://cache-a.example)
-                # cache-a has `01-good` plus both `partial-sig` paths, but `06-dep2` is unsigned here.
-                printf '[{"path":"/nix/store/00000000000000000000000000000001-good","valid":true},{"path":"/nix/store/00000000000000000000000000000005-partial","valid":true},{"path":"/nix/store/00000000000000000000000000000006-dep2","valid":true}]'
+                jq '. as $db | $ARGS.positional
+                    | map(. as $p | if $db[$p] then {path: $p, valid: true} + $db[$p] else {path: $p, valid: false} end)' \
+                  ${pkgs.writeText "cache-a.json" (builtins.toJSON cacheA)} --args "$@"
                 ;;
               https://cache-b.example)
-                printf '{"/nix/store/00000000000000000000000000000002-dep":{"narSize":1},"/nix/store/00000000000000000000000000000006-dep2":{"narSize":1},"%s":null}' \
-                  "/nix/store/00000000000000000000000000000003-uncached"
+                jq '. as $db | $ARGS.positional | map({key: ., value: $db[.]}) | from_entries' \
+                  ${pkgs.writeText "cache-b.json" (builtins.toJSON cacheB)} --args "$@"
                 ;;
             esac
             ;;
@@ -2002,6 +2045,7 @@ in
       ''
         SCRIPT=${../bin/nix-gantry.sh}
         export SYSTEMCTL_LOG="$PWD/systemctl.log"
+        export NIX_LOG="$PWD/nix.log"
 
         # 1. Packaged CLI binaries: --version, --help on every subcommand, and argument guards.
         ${pkg}/bin/nix-gantry --version | grep -qx "nix-gantry ${pkg.version}"
@@ -2125,6 +2169,76 @@ in
           "good": "/nix/store/00000000000000000000000000000001-good",
           "partial-sig": "/nix/store/00000000000000000000000000000005-partial"
         }' strict-b.json
+
+        # 8. --no-build reads the closures from the substituters, split across
+        #    two caches here, and neither builds nor asks the local store.
+        : > "$NIX_LOG"
+        bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build \
+          --substituter https://cache-a.example \
+          --substituter https://cache-b.example \
+          --trusted-public-keys "trusted:good" > no-build.json
+        jq -e '.["x86_64-linux"] == {
+          "good": "/nix/store/00000000000000000000000000000001-good",
+          "partial-sig": "/nix/store/00000000000000000000000000000005-partial"
+        }' no-build.json
+        if grep -E '^(build|path-info --recursive) ' "$NIX_LOG"; then
+          echo "--no-build built or read the local store" >&2
+          exit 1
+        fi
+        # One evaluation for all containers, none per container.
+        test "$(grep -c '^eval ' "$NIX_LOG")" -eq 1
+
+        # The same against a store that fails whole queries, and with one cache
+        # down: a closure it can't complete must not publish.
+        bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build \
+          --substituter https://cache-strict.example \
+          --substituter https://cache-b.example > no-build-strict.json
+        jq -e '.["x86_64-linux"] == {
+          "good": "/nix/store/00000000000000000000000000000001-good",
+          "partial-sig": "/nix/store/00000000000000000000000000000005-partial"
+        }' no-build-strict.json
+        if bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build --substituter https://cache-a.example \
+          --substituter https://down.invalid >/dev/null 2>&1; then
+          echo "--no-build with an unreachable substituter unexpectedly succeeded" >&2
+          exit 1
+        fi
+        # Without a substituter there is nothing to read a closure from.
+        if bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build >/dev/null 2>no-build.err; then
+          echo "--no-build without --substituter unexpectedly succeeded" >&2
+          exit 1
+        fi
+        grep -q "needs at least one --substituter" no-build.err
+
+        # 9. Nix without --json-format (before 2.35) gets plain --json.
+        : > "$NIX_LOG"
+        MOCK_OLD_NIX=1 bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build \
+          --substituter https://cache-a.example \
+          --substituter https://cache-b.example > old-nix.json
+        diff -u no-build-strict.json old-nix.json
+        test "$(grep -c -- '--json-format' "$NIX_LOG")" -eq 1
+
+        # 10. When the single evaluation fails, each container is evaluated on
+        #     its own and built from its attribute.
+        : > "$NIX_LOG"
+        bash "$SCRIPT" publish-manifest --flake-ref . --config one-by-one --system x86_64-linux \
+          --substituter https://cache-a.example \
+          --substituter https://cache-b.example \
+          --trusted-public-keys "trusted:good" > one-by-one.json
+        diff -u out.json one-by-one.json
+        grep -q '^build --no-link \.#nixosConfigurations\.one-by-one\.config\.containers\."good"\.path ' "$NIX_LOG"
+
+        # 11. Arguments after -- reach every nix eval and nix build.
+        : > "$NIX_LOG"
+        bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          -- --override-input secrets path:./dummy > passthrough.json
+        test "$(grep -cE '^(eval|build) ' "$NIX_LOG")" -eq \
+          "$(grep -cE '^(eval|build) .* --override-input secrets path:\./dummy$' "$NIX_LOG")"
+        grep -q '^build --no-link /nix/store/00000000000000000000000000000001-good\.drv^\* ' "$NIX_LOG"
 
         touch $out
       '';

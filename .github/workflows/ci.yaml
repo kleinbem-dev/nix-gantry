@@ -44,6 +44,12 @@ jobs:
             --substituter https://cache.nixos.org > /tmp/cached.json
           cat /tmp/cached.json
           jq -e '.["x86_64-linux"] == {}' /tmp/cached.json
+          # The same without building: the closure is read from the cache.
+          nix run ..#publish-manifest -- \
+            --flake-ref . --config quickstart-factory --system x86_64-linux \
+            --no-build --substituter https://cache.nixos.org > /tmp/no-build.json
+          cat /tmp/no-build.json
+          jq -e '.["x86_64-linux"] == {}' /tmp/no-build.json
 
   # A merge reaches no host until nix-config's flake.lock moves (nightly at
   # 03:00 UTC otherwise), so once main is green ask its Maintain Flake to bump

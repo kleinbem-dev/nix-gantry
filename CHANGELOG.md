@@ -5,6 +5,21 @@ See [README's Versioning section](README.md#versioning) for what
 
 ## Unreleased
 
+**Added:**
+- `publish-manifest --no-build` builds and downloads nothing: it reads each
+  closure from the substituters and keeps the containers they hold completely.
+  For a CI that builds and pushes elsewhere and only has to publish what is
+  cached. The reusable workflow takes it as `build: false`.
+- `publish-manifest ... -- <nix args>` passes the rest to `nix eval` and
+  `nix build` (`--override-input`, `--option`); `nix-args` in the workflow.
+
+**Changed:**
+- `publish-manifest` evaluates all containers in one `nix eval` and builds from
+  the derivations it returns, instead of two evaluations per container. If that
+  evaluation fails as a whole, it evaluates them one by one as before.
+- `publish-manifest` asks for `--json-format 1` where Nix knows the flag; a
+  bare `--json` is deprecated since Nix 2.35.
+
 **Fixed:**
 - `publish-manifest` works with Nix 2.35+, which fails `nix path-info --store`
   when a queried path is missing. It reported every such cache as unreachable
