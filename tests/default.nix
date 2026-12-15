@@ -1917,6 +1917,58 @@ in
         ${storePath "2-dep"} = info [ ];
         ${storePath "6-dep2"} = info [ ];
       };
+      # An unsigned copy of `good` that leaves out its dependency.
+      cacheLiar = {
+        ${storePath "1-good"} = info [ "1-good" ];
+      };
+      cacheDb = pkgs.writeText "caches.json" (
+        builtins.toJSON {
+          "https://cache-a.example" = cacheA;
+          "https://cache-b.example" = cacheB;
+          "https://cache-liar.example" = cacheLiar;
+        }
+      );
+      # nix-store as publish-manifest calls it: validity in one cache, and the
+      # dry-run realise that lists a closure over several.
+      mockNixStore = pkgs.writeShellScriptBin "nix-store" ''
+        set -euo pipefail
+        printf '%s\n' "nix-store $*" >> "$NIX_LOG"
+        store=$2
+        case "$3" in
+          --check-validity)
+            shift 4
+            [ "$store" != https://down.invalid ] || exit 1
+            jq -r --arg s "$store" '.[$s] as $db | $ARGS.positional[] | select($db[.] == null)' \
+              ${cacheDb} --args "$@"
+            ;;
+          --realise)
+            # $5 target, $8 substituters; the first one that has a path answers for it.
+            jq -r --arg t "$5" --arg subs "$8" '
+              ($subs | split(" ")) as $subs
+              | . as $all
+              | def info($p): first($subs[] | $all[.][$p] // empty) // null;
+              {todo: [$t], seen: {}}
+              | until(.todo == [];
+                  .todo[0] as $p | .todo |= .[1:]
+                  | if .seen | has($p) then . else
+                      info($p) as $i | .seen[$p] = ($i != null) | .todo += ($i.references // [])
+                    end)
+              | .seen | to_entries
+              | (map(select(.value) | .key)) as $have | (map(select(.value | not) | .key)) as $miss
+              | (if ($have | length) == 1 then "this path will be fetched (1.0 KiB download, 1.0 KiB unpacked):"
+                 elif ($have | length) > 1 then "these \($have | length) paths will be fetched (1.0 KiB download, 1.0 KiB unpacked):"
+                 else empty end),
+                ($have[] | "  " + .),
+                (if ($miss | length) > 0 then "don\u0027t know how to build these paths:" else empty end),
+                ($miss[] | "  " + .)
+            ' ${cacheDb}
+            ;;
+          *)
+            echo "unexpected mock nix-store call: $*" >&2
+            exit 99
+            ;;
+        esac
+      '';
       mockNix = pkgs.writeShellScriptBin "nix" ''
         set -euo pipefail
         # One line per call: --apply expressions span several.
@@ -1936,10 +1988,10 @@ in
                   *one-by-one*) exit 1 ;;
                   *)
                     jq -n '{
-                      good: {out: "${storePath "1-good"}", drv: "${storePath "1-good"}.drv"},
-                      "partial-sig": {out: "${storePath "5-partial"}", drv: "${storePath "5-partial"}.drv"},
-                      "broken-build": {out: "${storePath "4-broken"}", drv: "${storePath "4-broken"}.drv"},
-                      uncached: {out: "${storePath "3-uncached"}", drv: "${storePath "3-uncached"}.drv"},
+                      good: {out: "${storePath "1-good"}", drv: "${storePath "1-good"}.drv", output: "out"},
+                      "partial-sig": {out: "${storePath "5-partial"}", drv: "${storePath "5-partial"}.drv", output: "out"},
+                      "broken-build": {out: "${storePath "4-broken"}", drv: "${storePath "4-broken"}.drv", output: "out"},
+                      uncached: {out: "${storePath "3-uncached"}", drv: "${storePath "3-uncached"}.drv", output: "out"},
                       throws: null
                     }'
                     ;;
@@ -1979,36 +2031,12 @@ in
             store=$3
             shift 4
             if [ "$1" = --json-format ]; then
-              if [ -n "''${MOCK_OLD_NIX:-}" ]; then
-                echo "error: unrecognised flag '--json-format'" >&2
-                exit 1
-              fi
+              # Nix before 2.35 doesn't know the flag.
+              [ -z "''${MOCK_OLD_NIX:-}" ] || exit 1
               shift 2
             fi
-            case "$store" in
-              dummy://) echo '{}' ;;
-              https://down.invalid) exit 1 ;;
-              https://cache-strict.example)
-                # Like Nix 2.35+: one missing path fails the whole query.
-                for p in "$@"; do
-                  if ! jq -e --arg p "$p" 'has($p)' ${pkgs.writeText "cache-a.json" (builtins.toJSON cacheA)} >/dev/null; then
-                    echo "error: path '$p' is not valid" >&2
-                    exit 1
-                  fi
-                done
-                jq '. as $db | $ARGS.positional | map({key: ., value: $db[.]}) | from_entries' \
-                  ${pkgs.writeText "cache-a.json" (builtins.toJSON cacheA)} --args "$@"
-                ;;
-              https://cache-a.example)
-                jq '. as $db | $ARGS.positional
-                    | map(. as $p | if $db[$p] then {path: $p, valid: true} + $db[$p] else {path: $p, valid: false} end)' \
-                  ${pkgs.writeText "cache-a.json" (builtins.toJSON cacheA)} --args "$@"
-                ;;
-              https://cache-b.example)
-                jq '. as $db | $ARGS.positional | map({key: ., value: $db[.]}) | from_entries' \
-                  ${pkgs.writeText "cache-b.json" (builtins.toJSON cacheB)} --args "$@"
-                ;;
-            esac
+            jq --arg s "$store" '.[$s] as $db | $ARGS.positional | map({key: ., value: $db[.]}) | from_entries' \
+              ${cacheDb} --args "$@"
             ;;
           "store info")
             [[ "$4" != https://down.invalid ]]
@@ -2018,6 +2046,9 @@ in
               exit 1
             fi
             if [[ "$*" == *"cache-a.example"* && "$*" == *"00000000000000000000000000000006-dep2"* ]]; then
+              exit 1
+            fi
+            if [[ "$*" == *"cache-liar.example"* ]]; then
               exit 1
             fi
             exit 0
@@ -2036,6 +2067,7 @@ in
       {
         nativeBuildInputs = [
           mockNix
+          mockNixStore
           mockSystemctl
           pkgs.bash
           pkgs.coreutils
@@ -2155,21 +2187,6 @@ in
           exit 1
         fi
 
-        # 7. A store that fails the whole query on one missing path (Nix 2.35+) counts as
-        #    reachable: `good` misses `02-dep` there, `partial-sig` is complete.
-        bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
-          --substituter https://cache-strict.example > strict.json
-        jq -e '.["x86_64-linux"] == {
-          "partial-sig": "/nix/store/00000000000000000000000000000005-partial"
-        }' strict.json
-        bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
-          --substituter https://cache-strict.example \
-          --substituter https://cache-b.example > strict-b.json
-        jq -e '.["x86_64-linux"] == {
-          "good": "/nix/store/00000000000000000000000000000001-good",
-          "partial-sig": "/nix/store/00000000000000000000000000000005-partial"
-        }' strict-b.json
-
         # 8. --no-build reads the closures from the substituters, split across
         #    two caches here, and neither builds nor asks the local store.
         : > "$NIX_LOG"
@@ -2189,16 +2206,14 @@ in
         # One evaluation for all containers, none per container.
         test "$(grep -c '^eval ' "$NIX_LOG")" -eq 1
 
-        # The same against a store that fails whole queries, and with one cache
-        # down: a closure it can't complete must not publish.
+        # A closure they can't complete must not publish: `good` lacks its
+        # dependency on cache-a alone, and a cache that is down fails the run.
         bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
-          --no-build \
-          --substituter https://cache-strict.example \
-          --substituter https://cache-b.example > no-build-strict.json
+          --no-build --substituter https://cache-a.example > no-build-a.json 2>no-build-a.err
         jq -e '.["x86_64-linux"] == {
-          "good": "/nix/store/00000000000000000000000000000001-good",
           "partial-sig": "/nix/store/00000000000000000000000000000005-partial"
-        }' no-build-strict.json
+        }' no-build-a.json
+        grep -q "closure paths in no substituter, e.g. /nix/store/00000000000000000000000000000002-dep" no-build-a.err
         if bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
           --no-build --substituter https://cache-a.example \
           --substituter https://down.invalid >/dev/null 2>&1; then
@@ -2213,14 +2228,26 @@ in
         fi
         grep -q "needs at least one --substituter" no-build.err
 
-        # 9. Nix without --json-format (before 2.35) gets plain --json.
-        : > "$NIX_LOG"
+        # 9. An unsigned copy listed first hides `good`'s dependency from the
+        #    closure. The signed copy on cache-a still names it, so `good` is
+        #    dropped; without keys the first copy's word is all there is.
+        bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build \
+          --substituter https://cache-liar.example \
+          --substituter https://cache-a.example \
+          --trusted-public-keys "trusted:good" > liar.json 2>liar.err
+        jq -e '.["x86_64-linux"] == {}' liar.json
         MOCK_OLD_NIX=1 bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
           --no-build \
+          --substituter https://cache-liar.example \
           --substituter https://cache-a.example \
-          --substituter https://cache-b.example > old-nix.json
-        diff -u no-build-strict.json old-nix.json
-        test "$(grep -c -- '--json-format' "$NIX_LOG")" -eq 1
+          --trusted-public-keys "trusted:good" | jq -e '.["x86_64-linux"] == {}'
+        grep -q "https://cache-a.example has references outside the closure, e.g. /nix/store/00000000000000000000000000000002-dep" liar.err
+        bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build \
+          --substituter https://cache-liar.example \
+          --substituter https://cache-a.example > liar-no-keys.json
+        jq -e '.["x86_64-linux"] | has("good")' liar-no-keys.json
 
         # 10. When the single evaluation fails, each container is evaluated on
         #     its own and built from its attribute.
@@ -2238,7 +2265,7 @@ in
           -- --override-input secrets path:./dummy > passthrough.json
         test "$(grep -cE '^(eval|build) ' "$NIX_LOG")" -eq \
           "$(grep -cE '^(eval|build) .* --override-input secrets path:\./dummy$' "$NIX_LOG")"
-        grep -q '^build --no-link /nix/store/00000000000000000000000000000001-good\.drv^\* ' "$NIX_LOG"
+        grep -q '^build --no-link /nix/store/00000000000000000000000000000001-good\.drv^out ' "$NIX_LOG"
 
         touch $out
       '';

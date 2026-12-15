@@ -30,8 +30,8 @@ Usage:
     [--no-build] [-- <nix args>...]
 
 Options:
-  --no-build   Build and download nothing: read each closure from the
-               substituters and keep the containers they hold completely.
+  --no-build   Don't build or fetch the containers: read each closure from
+               the substituters and keep the containers they hold completely.
                Needs at least one --substituter.
   --           Everything after it is passed to nix eval and nix build,
                e.g. -- --override-input secrets path:./dummy
@@ -45,97 +45,59 @@ validate_container() {
   fi
 }
 
-# `--json` without `--json-format` is deprecated since Nix 2.35; older Nix
-# rejects the flag. Probed against the offline dummy store, in the main shell
-# so the $(...) callers below inherit the answer.
-JSON_ARGS=(--json)
-probe_json_format() {
-  if nix path-info --store dummy:// --json --json-format 1 \
-    /nix/store/00000000000000000000000000000000-probe >/dev/null 2>&1; then
-    JSON_ARGS=(--json --json-format 1)
-  fi
-}
-
-# jq filters over `nix path-info --json`, which is a list of {path, valid} on
-# old Nix and a map of path -> info|null since.
-# shellcheck disable=SC2016 # jq variables, not shell ones
-VALID_PATHS='if type == "array" then .[] | select(.valid != false) | .path
-  else to_entries[] | select(.value != null) | .key end'
-# "P <path>" per path the store has, "R <path>" per reference of those.
-# shellcheck disable=SC2016
-PATHS_AND_REFS='def full: if startswith("/") then . else "/nix/store/" + . end;
-  (if type == "array" then .[] | select(.valid != false) | {p: .path, r: (.references // [])}
-   else to_entries[] | select(.value != null) | {p: .key, r: (.value.references // [])} end)
-  | "P " + (.p | full), (.r[] | "R " + full)'
-
 # Paths among "$@" that store $1 has.
 # Fails if the store cannot be queried; missing paths alone do not fail it.
 present_in() {
-  local store=$1
+  local store=$1 invalid
   shift
   nix store info --store "$store" >/dev/null 2>&1 || return 1
-  query_in "$store" "$VALID_PATHS" "$@"
+  # One query whatever is missing: `nix path-info` fails on the first missing
+  # path since Nix 2.35.
+  invalid=$(nix-store --store "$store" --check-validity --print-invalid "$@" 2>/dev/null) || return 1
+  comm -23 <(printf '%s\n' "$@" | sort -u) <(sort -u <<<"$invalid")
 }
 
-# jq filter $2 over store $1's info on the paths "$@". Nix 2.35+ fails the
-# whole query when one path is missing, so split the paths until each query
-# succeeds or is down to one missing path.
-query_in() {
-  local store=$1 filter=$2 info half
-  shift 2
-  if info=$(nix path-info --store "$store" "${JSON_ARGS[@]}" "$@" 2>/dev/null); then
-    jq -r "$filter" <<<"$info"
-    return 0
-  fi
-  [ $# -gt 1 ] || return 0
-  half=$(($# / 2))
-  query_in "$store" "$filter" "${@:1:half}"
-  query_in "$store" "$filter" "${@:half+1}"
-}
-
-# Closure of $1 as the substituters "$@" describe it, for a path the local
-# store doesn't have. A path none of them has adds no references; the caller's
-# presence check reports it.
-remote_closure() {
-  local target=$1 s kind p
+# References of the paths "$@", all of which store $1 has (a missing path
+# fails the query since Nix 2.35). `nix-store -q --references` won't do: it
+# sorts its result and fails on a reference the store lacks. Nix 2.35 wants
+# `--json-format` and older Nix rejects it; the filter reads every shape so far.
+references_in() {
+  local store=$1 info
   shift
-  local -a frontier=("$target") pending rest next reachable=()
-  local -A seen=(["$target"]=1) found
+  info=$(nix path-info --store "$store" --json --json-format 1 "$@" 2>/dev/null) ||
+    info=$(nix path-info --store "$store" --json "$@" 2>/dev/null) || return 1
+  jq -r '(if type == "array" then .[] else (.info // .)[] end)
+    | .references[]? | if startswith("/") then . else "/nix/store/" + . end' <<<"$info"
+}
 
-  for s in "$@"; do
-    if nix store info --store "$s" >/dev/null 2>&1; then
-      reachable+=("$s")
-    fi
-  done
+# Closure of $1 as the substituters "$@" hold it between them, for a path the
+# local store doesn't have: a dry-run realise into an empty store lists what
+# it would fetch. Fails if a path is in none of them, or if the list doesn't
+# match the count in its header (output this can't read must not pass).
+remote_closure() {
+  local target=$1 empty out paths expected
+  shift
+  empty=$(mktemp -d)
+  out=$(nix-store --store "local?root=$empty" --realise --dry-run "$target" \
+    --option substituters "$*" 2>&1) || {
+    rm -rf -- "$empty"
+    return 1
+  }
+  rm -rf -- "$empty"
 
-  while [ "${#frontier[@]}" -gt 0 ]; do
-    next=()
-    pending=("${frontier[@]}")
-    for s in "${reachable[@]}"; do
-      [ "${#pending[@]}" -gt 0 ] || break
-      found=()
-      while read -r kind p; do
-        case "$kind" in
-          P) found[$p]=1 ;;
-          R)
-            if [ -z "${seen[$p]:-}" ]; then
-              seen[$p]=1
-              next+=("$p")
-            fi
-            ;;
-        esac
-      done < <(query_in "$s" "$PATHS_AND_REFS" "${pending[@]}")
-      # The next substituter is only asked for what this one lacks.
-      rest=()
-      for p in "${pending[@]}"; do
-        [ -n "${found[$p]:-}" ] || rest+=("$p")
-      done
-      pending=("${rest[@]}")
-    done
-    frontier=("${next[@]}")
-  done
-
-  printf '%s\n' "${!seen[@]}"
+  if grep -qE "don't know how to build|will be built" <<<"$out"; then
+    paths=$(sed -n "/don't know how to build\|will be built/,\$ s|^  \(/nix/store/.*\)\$|\1|p" <<<"$out")
+    echo "  $(grep -c . <<<"$paths") closure paths in no substituter, e.g. $(head -n 1 <<<"$paths")" >&2
+    return 1
+  fi
+  paths=$(sed -n 's|^  \(/nix/store/.*\)$|\1|p' <<<"$out")
+  expected=$(sed -n -e 's/^these \([0-9]*\) paths will be fetched.*/\1/p' \
+    -e 's/^this path will be fetched.*/1/p' <<<"$out")
+  if [ -z "$paths" ] || [ "$(grep -c . <<<"$paths")" != "$expected" ]; then
+    echo "  can't read nix-store's dry-run output for $target" >&2
+    return 1
+  fi
+  printf '%s\n' "$paths"
 }
 
 verify_sigs() {
@@ -169,12 +131,20 @@ closure_cached() {
   local target=$1 keys=$2 built=$3
   shift 3
   local -a substituters=("$@") missing ok unreachable=()
-  local closure s out left
+  local closure s out left refs
 
   if [ "$built" -eq 1 ]; then
     closure=$(nix path-info --recursive "$target") || return 1
-  else
-    closure=$(remote_closure "$target" "${substituters[@]}")
+  elif ! closure=$(remote_closure "$target" "${substituters[@]}"); then
+    # A cache that is down reads as missing paths: tell the two apart.
+    for s in "${substituters[@]}"; do
+      nix store info --store "$s" >/dev/null 2>&1 || unreachable+=("$s")
+    done
+    if [ "${#unreachable[@]}" -gt 0 ]; then
+      echo "  could not query ${unreachable[*]}" >&2
+      return 2
+    fi
+    return 1
   fi
   if [ -z "$closure" ]; then
     return 0
@@ -198,6 +168,16 @@ closure_cached() {
         ok=()
       else
         mapfile -t ok <<<"$out"
+      fi
+    fi
+    # The substituters' closure came from whichever copy answered first. A
+    # trusted copy that references more would leave those paths unchecked.
+    if [ "$built" -eq 0 ] && [ -n "$keys" ] && [ "${#ok[@]}" -gt 0 ]; then
+      refs=$(references_in "$s" "${ok[@]}") || return 1
+      left=$(comm -23 <(sort -u <<<"$refs") <(sort -u <<<"$closure"))
+      if [ -n "$left" ]; then
+        echo "  $s has references outside the closure, e.g. $(head -n 1 <<<"$left")" >&2
+        return 1
       fi
     fi
     if [ "${#ok[@]}" -gt 0 ]; then
@@ -296,8 +276,9 @@ cmd_publish_manifest() {
         let
           out = "${c.path}";
           drv = c.path.drvPath or null;
+          output = c.path.outputName or "out";
         in
-        builtins.deepSeq [ out drv ] { inherit out drv; }
+        builtins.deepSeq [ out drv output ] { inherit out drv output; }
       );
     in
     if r.success then r.value else null) cs'
@@ -317,7 +298,6 @@ cmd_publish_manifest() {
   # Pass all extra-substituters in one option; repeated --option keeps only the last.
   if [ "${#substituters[@]}" -gt 0 ]; then
     substituter_args=(--option extra-substituters "${substituters[*]}")
-    probe_json_format
   fi
 
   local fragment="{}" name path_attr store_path drv installable rc
@@ -327,7 +307,7 @@ cmd_publish_manifest() {
     drv=""
     if [ -n "$paths_json" ]; then
       store_path=$(jq -r --arg n "$name" '.[$n].out // empty' <<<"$paths_json")
-      drv=$(jq -r --arg n "$name" '.[$n].drv // empty' <<<"$paths_json")
+      drv=$(jq -r --arg n "$name" '.[$n] | if .drv then .drv + "^" + (.output // "out") else empty end' <<<"$paths_json")
       if [ -z "$store_path" ]; then
         echo "  ${name}: evaluation failed, skipping (nix eval '${path_attr}' shows why)" >&2
         continue
@@ -347,10 +327,7 @@ cmd_publish_manifest() {
     if [ "$build" -eq 1 ]; then
       echo "Building ${name}..." >&2
       # The derivation from the evaluation above saves evaluating again.
-      installable=$path_attr
-      if [ -n "$drv" ]; then
-        installable="${drv}^*"
-      fi
+      installable=${drv:-$path_attr}
       nix build --no-link "$installable" "${substituter_args[@]}" "${nix_args[@]}" || {
         echo "  ${name}: build failed, skipping" >&2
         continue

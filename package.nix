@@ -4,6 +4,8 @@
   makeBinaryWrapper,
   bash,
   coreutils,
+  gnugrep,
+  gnused,
   jq,
   nix,
   systemd,
@@ -15,6 +17,8 @@
 let
   runtimePath = lib.makeBinPath [
     coreutils
+    gnugrep
+    gnused
     jq
     nix
     systemd

@@ -74,8 +74,8 @@ they just pull what a beefier CI runner already built and cache-verified.
   builds a system's containers from a factory `nixosConfiguration`, verifies
   every closure path is present (and optionally signed) in one of the
   `--substituter` caches you pass, and emits a manifest fragment. With
-  `--no-build` it builds and downloads nothing and only checks the caches,
-  for a CI that already built and pushed elsewhere. See
+  `--no-build` it skips building and only checks the caches, for a CI that
+  already built and pushed elsewhere. See
   [`.github/workflows/publish-manifest.yaml`](.github/workflows/publish-manifest.yaml)
   for the reusable workflow that runs this per-system and publishes the
   merged manifest as a GitHub release asset.
