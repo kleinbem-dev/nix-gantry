@@ -2041,8 +2041,14 @@ in
               [ -z "''${MOCK_OLD_NIX:-}" ] || exit 1
               shift 2
             fi
-            jq --arg s "$store" '.[$s] as $db | $ARGS.positional | map({key: ., value: $db[.]}) | from_entries' \
-              ${cacheDb} --args "$@"
+            if [ "$store" = https://cache-a.example ]; then
+              # Old Nix: a list of {path, ...} objects.
+              jq --arg s "$store" '.[$s] as $db | $ARGS.positional | map({path: .} + $db[.])' \
+                ${cacheDb} --args "$@"
+            else
+              jq --arg s "$store" '.[$s] as $db | $ARGS.positional | map({key: ., value: $db[.]}) | from_entries' \
+                ${cacheDb} --args "$@"
+            fi
             ;;
           "store info")
             [[ "$4" != https://down.invalid ]]
