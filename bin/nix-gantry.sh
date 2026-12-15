@@ -66,8 +66,13 @@ references_in() {
   shift
   info=$(nix path-info --store "$store" --json --json-format 1 "$@" 2>/dev/null) ||
     info=$(nix path-info --store "$store" --json "$@" 2>/dev/null) || return 1
-  jq -r '(if type == "array" then .[] else (.info // .)[] end)
-    | .references[]? | if startswith("/") then . else "/nix/store/" + . end' <<<"$info"
+  # An entry without a references list, or fewer entries than paths, is a
+  # shape this doesn't know: fail rather than check nothing.
+  jq -r --argjson n "$#" '[if type == "array" then .[] else (.info // .)[] end]
+    | if length != $n then error("expected \($n) entries, got \(length)") else .[] end
+    | if type == "object" and (.references | type) == "array" then .references[]
+      else error("unexpected nix path-info entry") end
+    | if startswith("/") then . else "/nix/store/" + . end' <<<"$info"
 }
 
 # Closure of $1 as the substituters "$@" hold it between them, for a path the

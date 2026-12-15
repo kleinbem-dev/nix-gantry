@@ -2038,6 +2038,13 @@ in
             ;;
           "path-info --store")
             [ -z "''${MOCK_NO_REFERENCES:-}" ] || exit 1
+            if [ -n "''${MOCK_NO_REFERENCES_FIELD:-}" ]; then
+              # A Nix that renamed or moved the field.
+              shift 4
+              [ "$1" != --json-format ] || shift 2
+              jq -n '$ARGS.positional | map({key: ., value: {narSize: 1}}) | from_entries' --args "$@"
+              exit 0
+            fi
             store=$3
             shift 4
             if [ "$1" = --json-format ]; then
@@ -2283,6 +2290,15 @@ in
           exit 1
         fi
         grep -q "could not read references from https://cache-a.example" no-refs.err
+        if MOCK_NO_REFERENCES_FIELD=1 bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build \
+          --substituter https://cache-a.example \
+          --substituter https://cache-b.example \
+          --trusted-public-keys "trusted:good" >/dev/null 2>no-refs-field.err; then
+          echo "path-info entries without references unexpectedly succeeded" >&2
+          exit 1
+        fi
+        grep -q "could not read references from https://cache-a.example" no-refs-field.err
         grep -q "https://cache-a.example has references outside the closure, e.g. /nix/store/00000000000000000000000000000002-dep" liar.err
         bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
           --no-build \
