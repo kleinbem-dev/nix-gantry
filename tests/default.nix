@@ -397,8 +397,16 @@ in
         host.succeed("nix-gantry status | grep -q '^demo '")
 
         # Re-running against an unchanged manifest is a no-op stage (same
-        # store path) that still completes without error.
+        # store path): it completes without error and leaves demo running.
+        demo_started = host.succeed("systemctl show -P ExecMainStartTimestampMonotonic container@demo.service").strip()
         host.succeed("nix-gantry update demo")
+        demo_now = host.succeed("systemctl show -P ExecMainStartTimestampMonotonic container@demo.service").strip()
+        assert demo_started == demo_now, f"unchanged running demo was restarted ({demo_started} -> {demo_now})"
+        # `activate` is the explicit restart.
+        host.succeed("nix-gantry activate demo")
+        demo_now = host.succeed("systemctl show -P ExecMainStartTimestampMonotonic container@demo.service").strip()
+        assert demo_started != demo_now, "nix-gantry activate did not restart demo"
+        host.wait_for_unit("container@demo.service")
 
         # One generation, no `previous`: rollback must fail and leave demo running.
         host.fail("nix-gantry rollback demo")
