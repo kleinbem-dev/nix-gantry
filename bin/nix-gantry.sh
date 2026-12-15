@@ -72,8 +72,9 @@ references_in() {
 
 # Closure of $1 as the substituters "$@" hold it between them, for a path the
 # local store doesn't have: a dry-run realise into an empty store lists what
-# it would fetch. Fails if a path is in none of them, or if the list doesn't
-# match the count in its header (output this can't read must not pass).
+# it would fetch. Returns 1 if a path is in none of them, and 3 if nix-store
+# fails or its list doesn't match the count in its header: output this can't
+# read must neither pass nor look like a missing path.
 remote_closure() {
   local target=$1 empty out paths expected
   shift
@@ -81,7 +82,8 @@ remote_closure() {
   out=$(nix-store --store "local?root=$empty" --realise --dry-run "$target" \
     --option substituters "$*" 2>&1) || {
     rm -rf -- "$empty"
-    return 1
+    echo "  nix-store's dry-run for $target failed: $(tail -n 1 <<<"$out")" >&2
+    return 3
   }
   rm -rf -- "$empty"
 
@@ -95,7 +97,7 @@ remote_closure() {
     -e 's/^this path will be fetched.*/1/p' <<<"$out")
   if [ -z "$paths" ] || [ "$(grep -c . <<<"$paths")" != "$expected" ]; then
     echo "  can't read nix-store's dry-run output for $target" >&2
-    return 1
+    return 3
   fi
   printf '%s\n' "$paths"
 }
@@ -124,18 +126,24 @@ trusted_in() {
 }
 
 # True if every path of $1's closure is in (and, with keys, trusted by) at least
-# one substituter. Returns 2 if paths remain and a substituter was unreachable.
+# one substituter. Returns 2 if a query failed or paths remain and a
+# substituter was unreachable: the caller must not publish then.
 # $3 = 1 reads the closure from the local store (the path was built here),
 # 0 from the substituters.
 closure_cached() {
   local target=$1 keys=$2 built=$3
   shift 3
   local -a substituters=("$@") missing ok unreachable=()
-  local closure s out left refs
+  local closure s out left refs rc=0
 
   if [ "$built" -eq 1 ]; then
     closure=$(nix path-info --recursive "$target") || return 1
-  elif ! closure=$(remote_closure "$target" "${substituters[@]}"); then
+  else
+    closure=$(remote_closure "$target" "${substituters[@]}") || rc=$?
+  fi
+  if [ "$rc" -eq 3 ]; then
+    return 2
+  elif [ "$rc" -ne 0 ]; then
     # A cache that is down reads as missing paths: tell the two apart.
     for s in "${substituters[@]}"; do
       nix store info --store "$s" >/dev/null 2>&1 || unreachable+=("$s")
@@ -173,7 +181,11 @@ closure_cached() {
     # The substituters' closure came from whichever copy answered first. A
     # trusted copy that references more would leave those paths unchecked.
     if [ "$built" -eq 0 ] && [ -n "$keys" ] && [ "${#ok[@]}" -gt 0 ]; then
-      refs=$(references_in "$s" "${ok[@]}") || return 1
+      # $s just answered for these paths, so this is a failed query, not a miss.
+      refs=$(references_in "$s" "${ok[@]}") || {
+        echo "  could not read references from $s" >&2
+        return 2
+      }
       left=$(comm -23 <(sort -u <<<"$refs") <(sort -u <<<"$closure"))
       if [ -n "$left" ]; then
         echo "  $s has references outside the closure, e.g. $(head -n 1 <<<"$left")" >&2
@@ -340,7 +352,7 @@ cmd_publish_manifest() {
       rc=0
       closure_cached "$store_path" "$trusted_keys" "$build" "${substituters[@]}" || rc=$?
       if [ "$rc" -eq 2 ]; then
-        echo "error: substituter unreachable, not publishing a fragment" >&2
+        echo "error: a substituter could not be queried, not publishing a fragment" >&2
         exit 1
       elif [ "$rc" -ne 0 ]; then
         echo "  ${name}: not fully in the substituters, dropping from this fragment" >&2

@@ -1942,6 +1942,11 @@ in
               ${cacheDb} --args "$@"
             ;;
           --realise)
+            # Wording a future Nix might print: nothing this CLI knows to read.
+            if [[ "$8" == *cache-garbled.example* ]]; then
+              printf '%s\n' "fetching these paths:" "  $5"
+              exit 0
+            fi
             # $5 target, $8 substituters; the first one that has a path answers for it.
             jq -r --arg t "$5" --arg subs "$8" '
               ($subs | split(" ")) as $subs
@@ -2028,6 +2033,7 @@ in
             esac
             ;;
           "path-info --store")
+            [ -z "''${MOCK_NO_REFERENCES:-}" ] || exit 1
             store=$3
             shift 4
             if [ "$1" = --json-format ]; then
@@ -2241,7 +2247,26 @@ in
           --no-build \
           --substituter https://cache-liar.example \
           --substituter https://cache-a.example \
-          --trusted-public-keys "trusted:good" | jq -e '.["x86_64-linux"] == {}'
+          --trusted-public-keys "trusted:good" 2>liar-old.err | jq -e '.["x86_64-linux"] == {}'
+        grep -q "https://cache-a.example has references outside the closure, e.g. /nix/store/00000000000000000000000000000002-dep" liar-old.err
+
+        # Dry-run output it can't read, or a references query that fails, ends
+        # the run: neither may shrink the fragment quietly.
+        if bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build --substituter https://cache-garbled.example >/dev/null 2>garbled.err; then
+          echo "unreadable dry-run output unexpectedly succeeded" >&2
+          exit 1
+        fi
+        grep -q "can't read nix-store's dry-run output" garbled.err
+        if MOCK_NO_REFERENCES=1 bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build \
+          --substituter https://cache-a.example \
+          --substituter https://cache-b.example \
+          --trusted-public-keys "trusted:good" >/dev/null 2>no-refs.err; then
+          echo "a failed references query unexpectedly succeeded" >&2
+          exit 1
+        fi
+        grep -q "could not read references from https://cache-a.example" no-refs.err
         grep -q "https://cache-a.example has references outside the closure, e.g. /nix/store/00000000000000000000000000000002-dep" liar.err
         bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
           --no-build \
