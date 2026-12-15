@@ -89,6 +89,10 @@ remote_closure() {
 
   if grep -qE "don't know how to build|will be built" <<<"$out"; then
     paths=$(sed -n "/don't know how to build\|will be built/,\$ s|^  \(/nix/store/.*\)\$|\1|p" <<<"$out")
+    if [ -z "$paths" ]; then
+      echo "  can't read nix-store's dry-run output for $target" >&2
+      return 3
+    fi
     echo "  $(grep -c . <<<"$paths") closure paths in no substituter, e.g. $(head -n 1 <<<"$paths")" >&2
     return 1
   fi

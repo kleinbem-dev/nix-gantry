@@ -1947,6 +1947,10 @@ in
               printf '%s\n' "fetching these paths:" "  $5"
               exit 0
             fi
+            if [[ "$8" == *cache-garbled-miss.example* ]]; then
+              printf '%s\n' "don't know how to build these paths:" "    $5 (1.0 KiB)"
+              exit 0
+            fi
             # $5 target, $8 substituters; the first one that has a path answers for it.
             jq -r --arg t "$5" --arg subs "$8" '
               ($subs | split(" ")) as $subs
@@ -2264,6 +2268,12 @@ in
           exit 1
         fi
         grep -q "can't read nix-store's dry-run output" garbled.err
+        if bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build --substituter https://cache-garbled-miss.example >/dev/null 2>garbled-miss.err; then
+          echo "an unreadable list of missing paths unexpectedly succeeded" >&2
+          exit 1
+        fi
+        grep -q "can't read nix-store's dry-run output" garbled-miss.err
         if MOCK_NO_REFERENCES=1 bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
           --no-build \
           --substituter https://cache-a.example \
