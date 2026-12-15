@@ -144,9 +144,10 @@ closure_cached() {
   if [ "$rc" -eq 3 ]; then
     return 2
   elif [ "$rc" -ne 0 ]; then
-    # A cache that is down reads as missing paths: tell the two apart.
+    # A cache that is down, or answers but fails path queries, reads as
+    # missing paths: ask each one for the target to tell the two apart.
     for s in "${substituters[@]}"; do
-      nix store info --store "$s" >/dev/null 2>&1 || unreachable+=("$s")
+      present_in "$s" "$target" >/dev/null || unreachable+=("$s")
     done
     if [ "${#unreachable[@]}" -gt 0 ]; then
       echo "  could not query ${unreachable[*]}" >&2
