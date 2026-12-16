@@ -795,8 +795,10 @@ in
 
       host.succeed(run("ping -c 1 -W 2 10.233.6.1"))
 
+      # The blocked ping left a FAILED neighbour entry that answers at once.
       host.succeed("nft delete table bridge zt-spoof-long-name-spoof")
-      host.succeed(run("ping -c 1 -W 2 10.233.7.1"))
+      host.succeed(run("ip neigh flush dev eth0.5"))
+      host.wait_until_succeeds(run("ping -c 1 -W 2 10.233.7.1"))
     '';
   };
 
