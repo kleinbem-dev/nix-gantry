@@ -471,7 +471,22 @@ in
   # is actually loaded on stock NixOS hosts (where nftables defaults to false).
   networking.nftables = {
     enable = mkIf hasEgress (mkDefault true);
-    tables = lib.optionalAttrs hasEgress {
+    # The container's bridge port carries only its own IPv4 address, so root
+    # inside can't add another one to dodge `ip saddr` matches (here and in
+    # neighbours' client allowlists). 0.0.0.0 stays for ARP probes.
+    tables = {
+      "zt-${name}-spoof" = {
+        family = "bridge";
+        content = ''
+          chain prerouting {
+            type filter hook prerouting priority filter; policy accept;
+            iifname "vb-${name}" ip saddr != { ${containerIp}, 0.0.0.0 } counter drop
+            iifname "vb-${name}" arp saddr ip != { ${containerIp}, 0.0.0.0 } counter drop
+          }
+        '';
+      };
+    }
+    // lib.optionalAttrs hasEgress {
       "zt-${name}-egress" = {
         family = "inet";
         content = ''

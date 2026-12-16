@@ -17,7 +17,8 @@
 #                         owner/mode a guest service gave them alone.
 #   tls-mtls              VM: end-to-end mTLS (`allowedClients` 403, missing/
 #                         foreign cert rejection), routed `egress.lanAllowlist`
-#                         pass vs RFC1918 drop, and `tls.airlock` enforcement.
+#                         pass vs RFC1918 drop, a spoofed source address
+#                         dropped at the bridge port, and `tls.airlock`.
 #   quickstart-eval       eval: examples/flake.nix quickstart VM evaluates cleanly.
 #   podman-nesting        eval: usesPodman wires storage mount, CAP_BPF, /dev/fuse.
 #   egress-replies        eval: egress replies are accepted before the LAN drop.
@@ -1118,6 +1119,13 @@ in
           "journalctl -k --no-pager | grep -q 'zt-caller-egress drop:'",
           timeout=timedelta(seconds=10),
       )
+
+      # Root in the caller adds a second address: its bridge port drops that source,
+      # so neither the blocked .2 nor the allowlisted .3 answers it.
+      host.succeed("nixos-container run caller -- ip addr add 10.233.5.9/24 dev eth0")
+      host.fail("nixos-container run caller -- curl -sS --max-time 2 --interface 10.233.5.9 http://192.168.99.2/")
+      host.fail("nixos-container run caller -- curl -sS --max-time 2 --interface 10.233.5.9 http://192.168.99.3/")
+      host.succeed("nixos-container run caller -- curl -fsS --max-time 5 http://192.168.99.3/ | grep -q lan-says-hi")
 
       # `tls.airlock = true` on `api` permits its declared upstream target on :443,
       # while rejecting wrong ports or unlisted public IPs immediately.

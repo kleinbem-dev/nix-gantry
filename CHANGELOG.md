@@ -34,6 +34,10 @@ See [README's Versioning section](README.md#versioning) for what
   cache), and its bare `--json` is deprecated there.
 
 **Fixed:**
+- Every container's bridge port (`vb-<name>`) now drops IPv4 and ARP from any
+  source but the container's own address. Root in a container could add a
+  second address and send from it past `egress.restrictLan`, which matches on
+  the source address, and past other containers' client allowlists.
 - `manifestUrl` is quoted for the shell, so a URL with `$`, quotes or spaces
   reaches `curl` as written.
 - `publish-manifest` works with Nix 2.35+, which fails `nix path-info --store`
