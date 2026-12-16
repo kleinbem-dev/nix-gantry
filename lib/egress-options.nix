@@ -6,12 +6,21 @@
     restrictLan = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Block outbound traffic from this container to private LAN subnets (RFC1918 / CGNAT).";
+      description = "Block new connections from this container to private addresses (RFC1918 / CGNAT), routed or to the host's own addresses.";
     };
     lanAllowlist = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = "List of specific LAN IPs or subnets permitted even when restrictLan is enabled.";
+    };
+    allowGateway = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        With restrictLan, still allow new connections to the host's address on
+        the container bridge (the container's gateway). Turn off for containers
+        that need no host service.
+      '';
     };
   };
 }

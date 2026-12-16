@@ -19,8 +19,10 @@
 #                         for a long name and drops a second source and VLAN tags.
 #   tls-mtls             VM: end-to-end mTLS (`allowedClients` 403, missing/
 #                         foreign cert rejection), routed `egress.lanAllowlist`
-#                         pass vs RFC1918 drop, a spoofed source address
-#                         dropped at the bridge port, and `tls.airlock`.
+#                         pass vs RFC1918 drop, the host's own addresses (LAN
+#                         dropped, gateway kept unless `allowGateway = false`),
+#                         a spoofed source dropped at the bridge port, and
+#                         `tls.airlock`.
 #   quickstart-eval       eval: examples/flake.nix quickstart VM evaluates cleanly.
 #   podman-nesting        eval: usesPodman wires storage mount, CAP_BPF, /dev/fuse.
 #   egress-replies        eval: egress replies are accepted before the LAN drop.
@@ -981,20 +983,33 @@ in
   # contained container behind Caddy on another host answers nothing (502).
   egress-replies =
     let
-      built = self.lib.mkContainer {
-        config = {
-          services.nix-gantry.updater.containers = [ ];
-        };
-        name = "demo-egress";
-        cfg = {
-          ip = "10.233.3.2/24";
-          hostBridge = "cbr0";
-          egress.restrictLan = true;
-        };
-      };
-      content = built.networking.nftables.tables.zt-demo-egress-egress.content;
+      egressTable =
+        extraCfg:
+        (self.lib.mkContainer {
+          config = {
+            services.nix-gantry.updater.containers = [ ];
+          };
+          name = "demo-egress";
+          cfg = {
+            ip = "10.233.3.2/24";
+            hostBridge = "cbr0";
+            egress.restrictLan = true;
+          }
+          // extraCfg;
+        }).networking.nftables.tables.zt-demo-egress-egress.content;
+      content = egressTable { };
       position = needle: lib.stringLength (lib.head (lib.splitString needle content));
       replies = "ct state { established, related } accept";
+      # A gateway outside the private ranges would miss the final drop.
+      publicGateway = egressTable {
+        gateway = "198.18.0.1";
+        egress = {
+          restrictLan = true;
+          allowGateway = false;
+        };
+      };
+      # No default route: no gateway rule, and evaluation still works.
+      noGateway = egressTable { gateway = null; };
     in
     pkgs.runCommand "nix-gantry-egress-replies-check" { } ''
       ${if lib.hasInfix replies content then "" else throw "egress: no established/related accept"}
@@ -1004,6 +1019,19 @@ in
         else
           throw "egress: the LAN drop comes before the established/related accept"
       }
+      ${
+        if lib.hasInfix "ip daddr 10.233.3.1 accept" content then
+          ""
+        else
+          throw "egress: the bridge gateway isn't accepted by default"
+      }
+      ${
+        if lib.hasInfix "ip daddr 198.18.0.1 drop" publicGateway then
+          ""
+        else
+          throw "egress: allowGateway = false doesn't drop a non-private gateway"
+      }
+      ${if lib.hasInfix "daddr null" noGateway then throw "egress: null gateway in a rule" else ""}
       touch $out
     '';
 
@@ -1052,6 +1080,11 @@ in
         (mkTlsContainer "api"
           {
             ip = "10.233.5.3/24";
+            # Needs nothing from the host, not even over the bridge.
+            egress = {
+              restrictLan = true;
+              allowGateway = false;
+            };
             tls = {
               enable = true;
               serverPort = 8080;
@@ -1116,6 +1149,7 @@ in
         firewall = {
           enable = true;
           filterForward = true;
+          allowedTCPPorts = [ 8000 ]; # host service for the input-path checks
         };
         interfaces.cbr0.ipv4.addresses = [
           {
@@ -1146,6 +1180,7 @@ in
       # Host nftables firewall and per-container egress containment are both loaded.
       host.succeed("nft list table inet nixos-fw")
       host.succeed("nft list table inet zt-caller-egress")
+      host.succeed("nft list table inet zt-api-egress")
 
       pki = "${testPki}"
       api = f"curl -sS --max-time 5 --cacert {pki}/ca.crt --resolve api:443:10.233.5.3 https://api/"
@@ -1214,6 +1249,14 @@ in
       host.fail("nixos-container run caller -- curl -sS --max-time 2 --interface 10.233.5.9 http://192.168.99.2/")
       host.fail("nixos-container run caller -- curl -sS --max-time 2 --interface 10.233.5.9 http://192.168.99.3/")
       host.succeed("nixos-container run caller -- curl -fsS --max-time 5 http://192.168.99.3/ | grep -q lan-says-hi")
+
+      # The host's own addresses go through input: restrictLan drops its LAN-side
+      # address but keeps the bridge gateway, unless `allowGateway = false`.
+      host.succeed("systemd-run --unit=host-http8000 ${pkgs.python3}/bin/python3 -m http.server 8000 --directory /tmp/lan-srv")
+      host.wait_until_succeeds("curl -fsS --max-time 2 http://10.233.5.1:8000/ | grep -q lan-says-hi", timeout=timedelta(seconds=15))
+      host.succeed("nixos-container run caller -- curl -fsS --max-time 5 http://10.233.5.1:8000/ | grep -q lan-says-hi")
+      host.fail("nixos-container run caller -- curl -sS --max-time 2 http://192.168.99.1:8000/")
+      host.fail("nixos-container run api -- curl -sS --max-time 2 http://10.233.5.1:8000/")
 
       # `tls.airlock = true` on `api` permits its declared upstream target on :443,
       # while rejecting wrong ports or unlisted public IPs immediately.
