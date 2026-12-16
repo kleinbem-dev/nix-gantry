@@ -292,6 +292,11 @@ cmd_publish_manifest() {
     exit 1
   fi
 
+  # Nix remembers a "not found" for an hour; a closure pushed just before
+  # this run would read as missing and be dropped.
+  export NIX_CONFIG="${NIX_CONFIG:+$NIX_CONFIG
+}narinfo-cache-negative-ttl = 0"
+
   local config_attr="${flake_ref}#nixosConfigurations.${config}.config.containers"
   # One evaluation for all containers instead of one each. tryEval turns a
   # container that throws into null; an error it can't catch fails the whole

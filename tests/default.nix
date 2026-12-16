@@ -1947,6 +1947,11 @@ in
               ${cacheDb} --args "$@"
             ;;
           --realise)
+            # A cached "not found" would hide a path pushed moments ago.
+            [[ "$NIX_CONFIG" == *"narinfo-cache-negative-ttl = 0"* ]] || {
+              echo "dry-run without narinfo-cache-negative-ttl = 0" >&2
+              exit 1
+            }
             # Wording a future Nix might print: nothing this CLI knows to read.
             if [[ "$8" == *cache-garbled.example* ]]; then
               printf '%s\n' "fetching these paths:" "  $5"
