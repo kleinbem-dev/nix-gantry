@@ -5,6 +5,27 @@ See [README's Versioning section](README.md#versioning) for what
 
 ## Unreleased
 
+**Added:**
+- `publish-manifest --no-build` doesn't build or fetch the containers: it reads
+  each closure from the substituters (a dry-run realise into an empty store)
+  and keeps the containers they hold completely. For a CI that builds and
+  pushes elsewhere and only has to publish what is cached. With
+  `--trusted-public-keys`, the signed copy of a path must not reference
+  anything outside that closure. Evaluation is unchanged, so import from
+  derivation still realises what it imports. The reusable workflow takes it as
+  `build: false`.
+- `publish-manifest ... -- <nix args>` passes the rest to `nix eval` and
+  `nix build` (`--override-input`, `--option`); `nix-args` in the workflow.
+
+**Changed:**
+- `publish-manifest` evaluates all containers in one `nix eval` and builds from
+  the derivations it returns, instead of two evaluations per container. If that
+  evaluation fails as a whole, it evaluates them one by one as before.
+- `publish-manifest` asks each cache which closure paths it has in one
+  `nix-store --check-validity` query. `nix path-info --json` had to be re-run
+  around every missing path on Nix 2.35+ (minutes per container with a split
+  cache), and its bare `--json` is deprecated there.
+
 **Fixed:**
 - `publish-manifest` works with Nix 2.35+, which fails `nix path-info --store`
   when a queried path is missing. It reported every such cache as unreachable
