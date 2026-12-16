@@ -144,6 +144,13 @@ let
     ip: "ip saddr ${containerIp} ip daddr ${ip} accept"
   ) lanAllowlist;
   gatewayIp = cfg.gateway or (lib.concatStringsSep "." (lib.take 3 containerOctets ++ [ "1" ]));
+  # An explicit drop, since a bridge outside the private ranges would miss the
+  # final drop. A null gateway (no default route) needs no rule.
+  gatewayRule =
+    lib.optionalString (gatewayIp != null)
+      "ip saddr ${containerIp} ip daddr ${gatewayIp} ${
+        if egressCfg.allowGateway or true then "accept" else "drop"
+      }";
   privateCidrs = "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16";
 
   # The host side of the container's veth. nspawn keeps "vb-<name>" up to 15
@@ -521,8 +528,7 @@ in
             type filter hook input priority filter; policy accept;
             ip saddr ${containerIp} ct state { established, related } accept
             ${allowlistRules}
-            ${lib.optionalString (egressCfg.allowGateway or true
-            ) "ip saddr ${containerIp} ip daddr ${gatewayIp} accept"}
+            ${gatewayRule}
             ip saddr ${containerIp} ip daddr { ${privateCidrs} } limit rate 6/minute log prefix "zt-${name}-egress drop: "
             ip saddr ${containerIp} ip daddr { ${privateCidrs} } drop
           }

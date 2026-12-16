@@ -983,20 +983,33 @@ in
   # contained container behind Caddy on another host answers nothing (502).
   egress-replies =
     let
-      built = self.lib.mkContainer {
-        config = {
-          services.nix-gantry.updater.containers = [ ];
-        };
-        name = "demo-egress";
-        cfg = {
-          ip = "10.233.3.2/24";
-          hostBridge = "cbr0";
-          egress.restrictLan = true;
-        };
-      };
-      content = built.networking.nftables.tables.zt-demo-egress-egress.content;
+      egressTable =
+        extraCfg:
+        (self.lib.mkContainer {
+          config = {
+            services.nix-gantry.updater.containers = [ ];
+          };
+          name = "demo-egress";
+          cfg = {
+            ip = "10.233.3.2/24";
+            hostBridge = "cbr0";
+            egress.restrictLan = true;
+          }
+          // extraCfg;
+        }).networking.nftables.tables.zt-demo-egress-egress.content;
+      content = egressTable { };
       position = needle: lib.stringLength (lib.head (lib.splitString needle content));
       replies = "ct state { established, related } accept";
+      # A gateway outside the private ranges would miss the final drop.
+      publicGateway = egressTable {
+        gateway = "198.18.0.1";
+        egress = {
+          restrictLan = true;
+          allowGateway = false;
+        };
+      };
+      # No default route: no gateway rule, and evaluation still works.
+      noGateway = egressTable { gateway = null; };
     in
     pkgs.runCommand "nix-gantry-egress-replies-check" { } ''
       ${if lib.hasInfix replies content then "" else throw "egress: no established/related accept"}
@@ -1006,6 +1019,19 @@ in
         else
           throw "egress: the LAN drop comes before the established/related accept"
       }
+      ${
+        if lib.hasInfix "ip daddr 10.233.3.1 accept" content then
+          ""
+        else
+          throw "egress: the bridge gateway isn't accepted by default"
+      }
+      ${
+        if lib.hasInfix "ip daddr 198.18.0.1 drop" publicGateway then
+          ""
+        else
+          throw "egress: allowGateway = false doesn't drop a non-private gateway"
+      }
+      ${if lib.hasInfix "daddr null" noGateway then throw "egress: null gateway in a rule" else ""}
       touch $out
     '';
 
