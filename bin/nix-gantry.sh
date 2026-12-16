@@ -83,7 +83,12 @@ references_in() {
 remote_closure() {
   local target=$1 empty out paths expected
   shift
-  empty=$(mktemp -d)
+  # Without it the root would be the host's own store, which hides every
+  # path already valid there.
+  if ! empty=$(mktemp -d) || [ -z "$empty" ]; then
+    echo "  can't create a temporary store for $target" >&2
+    return 3
+  fi
   out=$(nix-store --store "local?root=$empty" --realise --dry-run "$target" \
     --option substituters "$*" 2>&1) || {
     rm -rf -- "$empty"
@@ -350,6 +355,10 @@ cmd_publish_manifest() {
       echo "Building ${name}..." >&2
       # The derivation from the evaluation above saves evaluating again.
       installable=${drv:-$path_attr}
+      # Nothing roots the batch eval's .drv files; a GC since may have taken this one.
+      if [ -n "$drv" ] && ! nix-store --check-validity "${drv%^*}" 2>/dev/null; then
+        installable=$path_attr
+      fi
       nix build --no-link "$installable" "${substituter_args[@]}" "${nix_args[@]}" || {
         echo "  ${name}: build failed, skipping" >&2
         continue

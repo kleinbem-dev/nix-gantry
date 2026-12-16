@@ -1934,6 +1934,11 @@ in
         set -euo pipefail
         printf '%s\n' "nix-store $*" >> "$NIX_LOG"
         store=$2
+        if [ "$1" = --check-validity ]; then
+          # A local .drv from the batch eval: valid unless a GC took it.
+          [[ "$2" != *4-broken.drv ]] || exit 1
+          exit 0
+        fi
         case "$3" in
           --check-validity)
             shift 4
@@ -2323,6 +2328,8 @@ in
         test "$(grep -cE '^(eval|build) ' "$NIX_LOG")" -eq \
           "$(grep -cE '^(eval|build) .* --override-input secrets path:\./dummy$' "$NIX_LOG")"
         grep -q '^build --no-link /nix/store/00000000000000000000000000000001-good\.drv^out ' "$NIX_LOG"
+        # broken-build's .drv is gone (as after a GC), so it builds from the attribute.
+        grep -q '^build --no-link \.#nixosConfigurations\.factory\.config\.containers\."broken-build"\.path ' "$NIX_LOG"
 
         touch $out
       '';
