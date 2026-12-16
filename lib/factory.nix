@@ -143,6 +143,7 @@ let
   allowlistRules = lib.concatMapStringsSep "\n          " (
     ip: "ip saddr ${containerIp} ip daddr ${ip} accept"
   ) lanAllowlist;
+  gatewayIp = cfg.gateway or (lib.concatStringsSep "." (lib.take 3 containerOctets ++ [ "1" ]));
   privateCidrs = "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16";
 
   # The host side of the container's veth. nspawn keeps "vb-<name>" up to 15
@@ -256,9 +257,7 @@ in
               {
                 networking = {
                   hostName = cfg.hostName or name;
-                  defaultGateway = lib.mkForce (
-                    cfg.gateway or (lib.concatStringsSep "." (lib.take 3 containerOctets ++ [ "1" ]))
-                  );
+                  defaultGateway = lib.mkForce gatewayIp;
                   nameservers = lib.mkForce nameservers;
                   resolvconf.extraConfig = lib.mkForce ''
                     name_servers='${lib.concatStringsSep " " nameservers}'
@@ -514,6 +513,16 @@ in
             type filter hook forward priority filter; policy accept;
             ip saddr ${containerIp} ct state { established, related } accept
             ${allowlistRules}
+            ip saddr ${containerIp} ip daddr { ${privateCidrs} } limit rate 6/minute log prefix "zt-${name}-egress drop: "
+            ip saddr ${containerIp} ip daddr { ${privateCidrs} } drop
+          }
+          # The host's own addresses (LAN, mesh, bridge) go through input, not forward.
+          chain input {
+            type filter hook input priority filter; policy accept;
+            ip saddr ${containerIp} ct state { established, related } accept
+            ${allowlistRules}
+            ${lib.optionalString (egressCfg.allowGateway or true
+            ) "ip saddr ${containerIp} ip daddr ${gatewayIp} accept"}
             ip saddr ${containerIp} ip daddr { ${privateCidrs} } limit rate 6/minute log prefix "zt-${name}-egress drop: "
             ip saddr ${containerIp} ip daddr { ${privateCidrs} } drop
           }

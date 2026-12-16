@@ -16,6 +16,9 @@ See [README's Versioning section](README.md#versioning) for what
   `build: false`.
 - `publish-manifest ... -- <nix args>` passes the rest to `nix eval` and
   `nix build` (`--override-input`, `--option`); `nix-args` in the workflow.
+- `egress.allowGateway` (default `true`): with it off, a `restrictLan`
+  container can't open connections to the host's address on its bridge
+  either, for containers that use no host service.
 
 **Changed:**
 - `publish-manifest` evaluates all containers in one `nix eval` and builds from
@@ -42,6 +45,11 @@ See [README's Versioning section](README.md#versioning) for what
   shortened interface; two such names sharing their first 8 characters on one
   host now fail an assertion. Without `networking.nftables.enable` (which
   `nixosModules.host` sets) the table isn't loaded, and evaluation warns.
+- `egress.restrictLan` now also covers the host's own addresses (LAN, mesh),
+  which go through the input hook, not forward: new connections from the
+  container to a private address on the host are dropped, except the bridge
+  gateway and `lanAllowlist`. A container that used a host service on another
+  address needs it in `lanAllowlist`.
 - `manifestUrl` is quoted for the shell, so a URL with `$`, quotes or spaces
   reaches `curl` as written.
 - `publish-manifest` works with Nix 2.35+, which fails `nix path-info --store`
