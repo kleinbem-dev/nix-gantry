@@ -145,6 +145,12 @@ let
   ) lanAllowlist;
   privateCidrs = "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16";
 
+  # The host side of the container's veth. nspawn keeps "vb-<name>" up to 15
+  # characters and otherwise shortens it to its first 11 plus a 4-character
+  # hash, so longer names match on that prefix (unique per host, asserted).
+  vethPrefix = builtins.substring 0 11 "vb-${name}";
+  vethMatch = if lib.stringLength name <= 12 then "vb-${name}" else "${vethPrefix}*";
+
   rwBind = path: {
     ${path} = {
       hostPath = path;
@@ -168,6 +174,14 @@ in
     {
       assertion = (cfg.ip or "") != "" && lib.hasInfix "/" cfg.ip && lib.length containerOctets == 4;
       message = "nix-gantry (${name}): cfg.ip must be an IPv4 CIDR (e.g. \"10.233.1.2/24\")";
+    }
+    {
+      assertion =
+        lib.stringLength name <= 12
+        || !lib.any (other: other != name && builtins.substring 0 11 "vb-${other}" == vethPrefix) (
+          lib.attrNames config.containers
+        );
+      message = "nix-gantry (${name}): another container's name starts with the same 8 characters, so their shortened veth names can't be told apart; rename one.";
     }
     {
       assertion = (cfg.hostBridge or "") != "";
@@ -467,11 +481,32 @@ in
     };
   };
 
+  warnings =
+    lib.optional (!config.networking.nftables.enable)
+      "nix-gantry (${name}): networking.nftables.enable is off, so zt-${name}-spoof isn't loaded and the container can send from any IPv4 address. nixosModules.host turns it on.";
+
   # Enable host nftables when egress containment is requested so zt-<name>-egress
   # is actually loaded on stock NixOS hosts (where nftables defaults to false).
   networking.nftables = {
     enable = mkIf hasEgress (mkDefault true);
-    tables = lib.optionalAttrs hasEgress {
+    # The container's bridge port carries only its own IPv4 address, so root
+    # inside can't add another one to dodge `ip saddr` matches (here and in
+    # neighbours' client allowlists). VLAN tags would hide the frame from both
+    # rules; 0.0.0.0 stays for ARP probes. IPv6 isn't filtered.
+    tables = {
+      "zt-${name}-spoof" = {
+        family = "bridge";
+        content = ''
+          chain prerouting {
+            type filter hook prerouting priority filter; policy accept;
+            iifname "${vethMatch}" ether type { 8021q, 8021ad } counter drop
+            iifname "${vethMatch}" ip saddr != ${containerIp} counter drop
+            iifname "${vethMatch}" arp saddr ip != { ${containerIp}, 0.0.0.0 } counter drop
+          }
+        '';
+      };
+    }
+    // lib.optionalAttrs hasEgress {
       "zt-${name}-egress" = {
         family = "inet";
         content = ''

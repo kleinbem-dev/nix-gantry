@@ -15,9 +15,12 @@
 #   datadir-ownership     VM: hostDataDir and subDirs are created with the
 #                         configured owner, and a host tmpfiles run leaves the
 #                         owner/mode a guest service gave them alone.
-#   tls-mtls              VM: end-to-end mTLS (`allowedClients` 403, missing/
+#   spoof-long-name       VM: the spoof table matches nspawn's shortened veth
+#                         for a long name and drops a second source and VLAN tags.
+#   tls-mtls             VM: end-to-end mTLS (`allowedClients` 403, missing/
 #                         foreign cert rejection), routed `egress.lanAllowlist`
-#                         pass vs RFC1918 drop, and `tls.airlock` enforcement.
+#                         pass vs RFC1918 drop, a spoofed source address
+#                         dropped at the bridge port, and `tls.airlock`.
 #   quickstart-eval       eval: examples/flake.nix quickstart VM evaluates cleanly.
 #   podman-nesting        eval: usesPodman wires storage mount, CAP_BPF, /dev/fuse.
 #   egress-replies        eval: egress replies are accepted before the LAN drop.
@@ -713,6 +716,92 @@ in
     '';
   };
 
+  # A name over 12 characters gets a shortened veth from nspawn; the spoof
+  # table has to match that one, and VLAN-tagged frames must not slip past it.
+  spoof-long-name = pkgs.testers.runNixOSTest {
+    name = "nix-gantry-spoof-long-name";
+    nodes.host = {
+      imports = [
+        self.nixosModules.host
+        self.nixosModules.updater
+        shimModule
+        (
+          { config, ... }:
+          self.lib.mkContainer {
+            inherit config;
+            name = "spoof-long-name";
+            cfg = {
+              ip = "10.233.6.2/24";
+              hostBridge = "cbr0";
+            };
+            innerConfig.system.stateVersion = "25.11";
+          }
+        )
+      ];
+      services.nix-gantry.host = {
+        enable = true;
+        subnet = "10.233.6.0/24";
+        hostAddress = "10.233.6.1";
+        manifestUrl = "file:///nonexistent";
+        excludeFromStandalone = [ "spoof-long-name" ];
+      };
+      networking = {
+        firewall.enable = false;
+        interfaces.cbr0.ipv4.addresses = [
+          {
+            address = "10.233.6.1";
+            prefixLength = 24;
+          }
+        ];
+        vlans.cbr0v5 = {
+          id = 5;
+          interface = "cbr0";
+        };
+        interfaces.cbr0v5.ipv4.addresses = [
+          {
+            address = "10.233.7.1";
+            prefixLength = 24;
+          }
+        ];
+      };
+      system.stateVersion = "25.11";
+    };
+    testScript = ''
+      start_all()
+      host.wait_for_unit("container@spoof-long-name.service")
+
+      def run(cmd):
+          return f"nixos-container run spoof-long-name -- {cmd}"
+
+      # nspawn shortened the name (the full one is only an altname, which
+      # iifname doesn't match); the table matches the shortened one.
+      names = host.succeed("ip -o link | awk -F': ' '{print $2}' | cut -d@ -f1").split()
+      veth = [n for n in names if n.startswith("vb-spoof-lo")]
+      assert len(veth) == 1 and len(veth[0]) == 15, f"unexpected veth names: {names}"
+      host.succeed("nft list table bridge zt-spoof-long-name-spoof | grep -q 'vb-spoof-lo\\*'")
+
+      host.succeed(run("ping -c 1 -W 2 10.233.6.1"))
+
+      host.succeed(run("ip addr add 10.233.6.9/24 dev eth0"))
+      host.fail(run("ping -c 1 -W 2 -I 10.233.6.9 10.233.6.1"))
+
+      # Tagged frames from the container's own address pass the ip/arp rules,
+      # so only the VLAN rule stops them; deleting the table lets them through.
+      host.succeed(run("ip link add link eth0 name eth0.5 type vlan id 5"))
+      host.succeed(run("ip addr add 10.233.6.2/32 dev eth0.5"))
+      host.succeed(run("ip link set eth0.5 up"))
+      host.succeed(run("ip route add 10.233.7.1/32 dev eth0.5 src 10.233.6.2"))
+      host.fail(run("ping -c 1 -W 2 10.233.7.1"))
+
+      host.succeed(run("ping -c 1 -W 2 10.233.6.1"))
+
+      # The blocked ping left a FAILED neighbour entry that answers at once.
+      host.succeed("nft delete table bridge zt-spoof-long-name-spoof")
+      host.succeed(run("ip neigh flush dev eth0.5"))
+      host.wait_until_succeeds(run("ping -c 1 -W 2 10.233.7.1"))
+    '';
+  };
+
   health-rollback = pkgs.testers.runNixOSTest {
     name = "nix-gantry-health-rollback";
     nodes.host = {
@@ -1118,6 +1207,13 @@ in
           "journalctl -k --no-pager | grep -q 'zt-caller-egress drop:'",
           timeout=timedelta(seconds=10),
       )
+
+      # Root in the caller adds a second address: its bridge port drops that source,
+      # so neither the blocked .2 nor the allowlisted .3 answers it.
+      host.succeed("nixos-container run caller -- ip addr add 10.233.5.9/24 dev eth0")
+      host.fail("nixos-container run caller -- curl -sS --max-time 2 --interface 10.233.5.9 http://192.168.99.2/")
+      host.fail("nixos-container run caller -- curl -sS --max-time 2 --interface 10.233.5.9 http://192.168.99.3/")
+      host.succeed("nixos-container run caller -- curl -fsS --max-time 5 http://192.168.99.3/ | grep -q lan-says-hi")
 
       # `tls.airlock = true` on `api` permits its declared upstream target on :443,
       # while rejecting wrong ports or unlisted public IPs immediately.
