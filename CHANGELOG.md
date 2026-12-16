@@ -35,9 +35,13 @@ See [README's Versioning section](README.md#versioning) for what
 
 **Fixed:**
 - Every container's bridge port (`vb-<name>`) now drops IPv4 and ARP from any
-  source but the container's own address. Root in a container could add a
-  second address and send from it past `egress.restrictLan`, which matches on
-  the source address, and past other containers' client allowlists.
+  source but the container's own address, and VLAN-tagged frames. Root in a
+  container could add a second address and send from it past
+  `egress.restrictLan`, which matches on the source address, and past other
+  containers' client allowlists. Names over 12 characters match nspawn's
+  shortened interface; two such names sharing their first 8 characters on one
+  host now fail an assertion. Without `networking.nftables.enable` (which
+  `nixosModules.host` sets) the table isn't loaded, and evaluation warns.
 - `manifestUrl` is quoted for the shell, so a URL with `$`, quotes or spaces
   reaches `curl` as written.
 - `publish-manifest` works with Nix 2.35+, which fails `nix path-info --store`
