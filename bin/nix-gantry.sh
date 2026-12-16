@@ -45,15 +45,27 @@ validate_container() {
   fi
 }
 
+# Nix keeps a cache's "found" for 30 days and "not found" for an hour, so a
+# path pushed just before this run, or collected since, would read wrongly.
+# Cache queries go through a narinfo cache that starts empty with each run.
+RUN_CACHE=""
+fresh() {
+  if [ -n "$RUN_CACHE" ]; then
+    XDG_CACHE_HOME=$RUN_CACHE "$@"
+  else
+    "$@"
+  fi
+}
+
 # Paths among "$@" that store $1 has.
 # Fails if the store cannot be queried; missing paths alone do not fail it.
 present_in() {
   local store=$1 invalid
   shift
-  nix store info --store "$store" >/dev/null 2>&1 || return 1
+  fresh nix store info --store "$store" >/dev/null 2>&1 || return 1
   # One query whatever is missing: `nix path-info` fails on the first missing
   # path since Nix 2.35.
-  invalid=$(nix-store --store "$store" --check-validity --print-invalid "$@" 2>/dev/null) || return 1
+  invalid=$(fresh nix-store --store "$store" --check-validity --print-invalid "$@" 2>/dev/null) || return 1
   comm -23 <(printf '%s\n' "$@" | sort -u) <(sort -u <<<"$invalid")
 }
 
@@ -64,8 +76,8 @@ present_in() {
 references_in() {
   local store=$1 info
   shift
-  info=$(nix path-info --store "$store" --json --json-format 1 "$@" 2>/dev/null) ||
-    info=$(nix path-info --store "$store" --json "$@" 2>/dev/null) || return 1
+  info=$(fresh nix path-info --store "$store" --json --json-format 1 "$@" 2>/dev/null) ||
+    info=$(fresh nix path-info --store "$store" --json "$@" 2>/dev/null) || return 1
   # An entry without a references list, or fewer entries than paths, is a
   # shape this doesn't know: fail rather than check nothing.
   jq -r --argjson n "$#" '[if type == "array" then .[] else (.info // .)[] end]
@@ -89,7 +101,7 @@ remote_closure() {
     echo "  can't create a temporary store for $target" >&2
     return 3
   fi
-  out=$(nix-store --store "local?root=$empty" --realise --dry-run "$target" \
+  out=$(fresh nix-store --store "local?root=$empty" --realise --dry-run "$target" \
     --option substituters "$*" 2>&1) || {
     rm -rf -- "$empty"
     echo "  nix-store's dry-run for $target failed: $(tail -n 1 <<<"$out")" >&2
@@ -119,7 +131,7 @@ remote_closure() {
 verify_sigs() {
   local store=$1 keys=$2
   shift 2
-  nix store verify --store "$store" --no-contents --sigs-needed 1 \
+  fresh nix store verify --store "$store" --no-contents --sigs-needed 1 \
     --trusted-public-keys "$keys" "$@" >/dev/null 2>&1
 }
 
@@ -292,10 +304,13 @@ cmd_publish_manifest() {
     exit 1
   fi
 
-  # Nix remembers a "not found" for an hour; a closure pushed just before
-  # this run would read as missing and be dropped.
-  export NIX_CONFIG="${NIX_CONFIG:+$NIX_CONFIG
-}narinfo-cache-negative-ttl = 0"
+  # A narinfo cache for this run only, shared by its cache queries.
+  if ! RUN_CACHE=$(mktemp -d) || [ -z "$RUN_CACHE" ]; then
+    echo "publish-manifest: can't create a temporary directory" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2064 # expand now: RUN_CACHE is global but set once
+  trap "rm -rf -- '$RUN_CACHE'" EXIT
 
   local config_attr="${flake_ref}#nixosConfigurations.${config}.config.containers"
   # One evaluation for all containers instead of one each. tryEval turns a

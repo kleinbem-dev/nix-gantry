@@ -1947,9 +1947,10 @@ in
               ${cacheDb} --args "$@"
             ;;
           --realise)
-            # A cached "not found" would hide a path pushed moments ago.
-            [[ "$NIX_CONFIG" == *"narinfo-cache-negative-ttl = 0"* ]] || {
-              echo "dry-run without narinfo-cache-negative-ttl = 0" >&2
+            # Answers cached by an earlier run would hide a path pushed or
+            # collected since: the cache must be this run's own.
+            [[ "''${XDG_CACHE_HOME:-}" == "''${TMPDIR:-/tmp}"/* && -d "$XDG_CACHE_HOME" ]] || {
+              echo "dry-run with a narinfo cache from outside this run" >&2
               exit 1
             }
             # Wording a future Nix might print: nothing this CLI knows to read.
