@@ -108,6 +108,12 @@ remote_closure() {
     return 3
   }
   rm -rf -- "$empty"
+  # After a failed request Nix disables that cache for the rest of the process
+  # and lists its paths as unbuildable: a failed query, not a miss.
+  if grep -q "disabling binary cache" <<<"$out"; then
+    echo "  a substituter failed during the dry-run for $target: $(grep -m 1 'disabling binary cache' <<<"$out")" >&2
+    return 3
+  fi
 
   if grep -qE "don't know how to build|will be built" <<<"$out"; then
     paths=$(sed -n "/don't know how to build\|will be built/,\$ s|^  \(/nix/store/.*\)\$|\1|p" <<<"$out")

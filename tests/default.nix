@@ -1958,6 +1958,11 @@ in
               printf '%s\n' "fetching these paths:" "  $5"
               exit 0
             fi
+            if [[ "$8" == *cache-flaky.example* ]]; then
+              printf '%s\n' "warning: disabling binary cache 'https://cache-flaky.example' for 60 seconds" \
+                "don't know how to build these paths:" "  $5"
+              exit 0
+            fi
             if [[ "$8" == *cache-garbled-miss.example* ]]; then
               printf '%s\n' "don't know how to build these paths:" "    $5 (1.0 KiB)"
               exit 0
@@ -2292,6 +2297,14 @@ in
           exit 1
         fi
         grep -q "can't read nix-store's dry-run output" garbled-miss.err
+        # A cache Nix gave up on mid-run answers the probe afterwards: still
+        # a failed query, not a missing closure.
+        if bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
+          --no-build --substituter https://cache-flaky.example >/dev/null 2>flaky.err; then
+          echo "a cache that failed during the dry-run unexpectedly succeeded" >&2
+          exit 1
+        fi
+        grep -q "a substituter failed during the dry-run" flaky.err
         if MOCK_NO_REFERENCES=1 bash "$SCRIPT" publish-manifest --flake-ref . --config factory --system x86_64-linux \
           --no-build \
           --substituter https://cache-a.example \
