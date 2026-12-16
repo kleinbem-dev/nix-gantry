@@ -21,12 +21,21 @@ See [README's Versioning section](README.md#versioning) for what
 - `publish-manifest` evaluates all containers in one `nix eval` and builds from
   the derivations it returns, instead of two evaluations per container. If that
   evaluation fails as a whole, it evaluates them one by one as before.
+- `nix-gantry update <name>` (`update-container@<name>`) no longer restarts a
+  running container whose closure the manifest left unchanged, like the bulk
+  update. `nix-gantry activate <name>` restarts it regardless.
+- A failed activation that isn't rolled back (`autoRollback = false`, or a
+  restored closure that fails to start) keeps the container's pending restart,
+  so the next targeted or nightly update activates it and runs the healthcheck
+  again instead of counting it as unchanged.
 - `publish-manifest` asks each cache which closure paths it has in one
   `nix-store --check-validity` query. `nix path-info --json` had to be re-run
   around every missing path on Nix 2.35+ (minutes per container with a split
   cache), and its bare `--json` is deprecated there.
 
 **Fixed:**
+- `manifestUrl` is quoted for the shell, so a URL with `$`, quotes or spaces
+  reaches `curl` as written.
 - `publish-manifest` works with Nix 2.35+, which fails `nix path-info --store`
   when a queried path is missing. It reported every such cache as unreachable
   and refused to publish.

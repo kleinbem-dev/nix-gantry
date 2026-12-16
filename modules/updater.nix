@@ -205,9 +205,10 @@ let
         acquire_lock "$CONTAINER"
 
         echo "Staging update for container: $CONTAINER (system: ${hostSystem})"
-        echo "Fetching manifest ${cfg.manifestUrl}..."
+        local MANIFEST_URL=${lib.escapeShellArg cfg.manifestUrl}
+        echo "Fetching manifest $MANIFEST_URL..."
         local MANIFEST REV STORE_PATH
-        MANIFEST=$(curl -fsSL --retry 3 --max-time 60 -- "${cfg.manifestUrl}")
+        MANIFEST=$(curl -fsSL --retry 3 --max-time 60 -- "$MANIFEST_URL")
         REV=$(jq -r '.rev // "unknown"' <<<"$MANIFEST")
         STORE_PATH=$(jq -r --arg sys "${hostSystem}" --arg c "$CONTAINER" '.systems[$sys][$c] // empty' <<<"$MANIFEST")
 
@@ -331,6 +332,7 @@ let
         fi
 
         echo "Healthcheck FAILED for container $CONTAINER after ''${elapsed}s!"
+        local restored=0
         ${lib.optionalString cfg.autoRollback ''
           echo "Initiating automatic rollback for $CONTAINER..."
           if roll_back "$CONTAINER"; then
@@ -338,12 +340,17 @@ let
             systemctl reset-failed "container@$CONTAINER" || true
             if systemctl restart "container@$CONTAINER"; then
               echo "Rollback completed for $CONTAINER."
+              restored=1
             else
               echo "Restored closure of $CONTAINER failed to start too."
             fi
           fi
         ''}
-        rm -f -- "/run/container-updater/changed-$CONTAINER"
+        # Until a closure passes, keep changed-<name>: the next update then
+        # activates and checks it again instead of trusting the failed one.
+        if [ "$restored" -eq 1 ]; then
+          rm -f -- "/run/container-updater/changed-$CONTAINER"
+        fi
         exit 1
       }
 
@@ -544,7 +551,13 @@ in
             scriptArgs = "%i";
             script = ''
               systemctl start --wait "update-container-stage@$1.service"
-              systemctl start --wait "update-container-activate@$1.service"
+              # Like the bulk update: an unchanged closure that is running
+              # stays up. `nix-gantry activate` restarts it regardless.
+              if [ -e "/run/container-updater/changed-$1" ] || ! machinectl status "$1" >/dev/null 2>&1; then
+                systemctl start --wait "update-container-activate@$1.service"
+              else
+                echo "Container $1 is running the manifest's closure; not restarting."
+              fi
             '';
             serviceConfig = {
               Type = "oneshot";

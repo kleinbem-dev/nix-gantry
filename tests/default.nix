@@ -397,8 +397,16 @@ in
         host.succeed("nix-gantry status | grep -q '^demo '")
 
         # Re-running against an unchanged manifest is a no-op stage (same
-        # store path) that still completes without error.
+        # store path): it completes without error and leaves demo running.
+        demo_started = host.succeed("systemctl show -P ExecMainStartTimestampMonotonic container@demo.service").strip()
         host.succeed("nix-gantry update demo")
+        demo_now = host.succeed("systemctl show -P ExecMainStartTimestampMonotonic container@demo.service").strip()
+        assert demo_started == demo_now, f"unchanged running demo was restarted ({demo_started} -> {demo_now})"
+        # `activate` is the explicit restart.
+        host.succeed("nix-gantry activate demo")
+        demo_now = host.succeed("systemctl show -P ExecMainStartTimestampMonotonic container@demo.service").strip()
+        assert demo_started != demo_now, "nix-gantry activate did not restart demo"
+        host.wait_for_unit("container@demo.service")
 
         # One generation, no `previous`: rollback must fail and leave demo running.
         host.fail("nix-gantry rollback demo")
@@ -759,8 +767,9 @@ in
       host.fail("kill -0 $(cat /run/hang-pid)")
       host.fail("test -e /run/container-updater/changed-demo")
 
-      # With autoRollback = false, failed activation exits non-zero, clears changed-demo,
-      # and leaves the failing closure selected for inspection without rolling back.
+      # With autoRollback = false, failed activation exits non-zero and leaves the
+      # failing closure selected for inspection without rolling back. changed-demo
+      # stays, so the next update activates and checks it again.
       host.succeed("/run/current-system/specialisation/no-rollback/bin/switch-to-configuration test")
       host.succeed("rm -f /run/hang-healthcheck")
       host.succeed("systemctl reset-failed container@demo.service")
@@ -770,7 +779,8 @@ in
       host.succeed("test $(systemctl show -P Result update-container-activate@demo.service) = exit-code")
       host.wait_for_unit("container@demo.service")
       host.succeed(f"test $(readlink -f {profile}) = ${unhealthyClosure}")
-      host.fail("test -e /run/container-updater/changed-demo")
+      host.succeed("test -e /run/container-updater/changed-demo")
+      host.succeed("nix-gantry status --json demo | grep -q '\"pendingRestart\": *true'")
     '';
   };
 
