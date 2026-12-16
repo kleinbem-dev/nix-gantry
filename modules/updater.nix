@@ -332,6 +332,7 @@ let
         fi
 
         echo "Healthcheck FAILED for container $CONTAINER after ''${elapsed}s!"
+        local restored=0
         ${lib.optionalString cfg.autoRollback ''
           echo "Initiating automatic rollback for $CONTAINER..."
           if roll_back "$CONTAINER"; then
@@ -339,12 +340,17 @@ let
             systemctl reset-failed "container@$CONTAINER" || true
             if systemctl restart "container@$CONTAINER"; then
               echo "Rollback completed for $CONTAINER."
+              restored=1
             else
               echo "Restored closure of $CONTAINER failed to start too."
             fi
           fi
         ''}
-        rm -f -- "/run/container-updater/changed-$CONTAINER"
+        # Until a closure passes, keep changed-<name>: the next update then
+        # activates and checks it again instead of trusting the failed one.
+        if [ "$restored" -eq 1 ]; then
+          rm -f -- "/run/container-updater/changed-$CONTAINER"
+        fi
         exit 1
       }
 

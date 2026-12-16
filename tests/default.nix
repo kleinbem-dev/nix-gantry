@@ -767,8 +767,9 @@ in
       host.fail("kill -0 $(cat /run/hang-pid)")
       host.fail("test -e /run/container-updater/changed-demo")
 
-      # With autoRollback = false, failed activation exits non-zero, clears changed-demo,
-      # and leaves the failing closure selected for inspection without rolling back.
+      # With autoRollback = false, failed activation exits non-zero and leaves the
+      # failing closure selected for inspection without rolling back. changed-demo
+      # stays, so the next update activates and checks it again.
       host.succeed("/run/current-system/specialisation/no-rollback/bin/switch-to-configuration test")
       host.succeed("rm -f /run/hang-healthcheck")
       host.succeed("systemctl reset-failed container@demo.service")
@@ -778,7 +779,8 @@ in
       host.succeed("test $(systemctl show -P Result update-container-activate@demo.service) = exit-code")
       host.wait_for_unit("container@demo.service")
       host.succeed(f"test $(readlink -f {profile}) = ${unhealthyClosure}")
-      host.fail("test -e /run/container-updater/changed-demo")
+      host.succeed("test -e /run/container-updater/changed-demo")
+      host.succeed("nix-gantry status --json demo | grep -q '\"pendingRestart\": *true'")
     '';
   };
 
