@@ -51,7 +51,8 @@ validate_container() {
 RUN_CACHE=""
 fresh() {
   if [ -n "$RUN_CACHE" ]; then
-    XDG_CACHE_HOME=$RUN_CACHE "$@"
+    # Nix reads NIX_CACHE_HOME first, and XDG_CACHE_HOME/nix without it.
+    XDG_CACHE_HOME=$RUN_CACHE NIX_CACHE_HOME=$RUN_CACHE/nix "$@"
   else
     "$@"
   fi

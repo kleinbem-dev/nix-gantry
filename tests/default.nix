@@ -1949,7 +1949,7 @@ in
           --realise)
             # Answers cached by an earlier run would hide a path pushed or
             # collected since: the cache must be this run's own.
-            [[ "''${XDG_CACHE_HOME:-}" == "''${TMPDIR:-/tmp}"/* && -d "$XDG_CACHE_HOME" ]] || {
+            [[ "''${XDG_CACHE_HOME:-}" == "''${TMPDIR:-/tmp}"/* && -d "$XDG_CACHE_HOME" && "''${NIX_CACHE_HOME:-}" == "$XDG_CACHE_HOME/nix" ]] || {
               echo "dry-run with a narinfo cache from outside this run" >&2
               exit 1
             }
@@ -2115,6 +2115,8 @@ in
       }
       ''
         SCRIPT=${../bin/nix-gantry.sh}
+        # Set by the caller: the run must override it too.
+        export NIX_CACHE_HOME="$PWD/shared-cache"
         export SYSTEMCTL_LOG="$PWD/systemctl.log"
         export NIX_LOG="$PWD/nix.log"
 
