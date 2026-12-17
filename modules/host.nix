@@ -1,10 +1,8 @@
-# Container host: bridge, firewall, and updater wiring. Mirrors subnet and
-# hostAddress into my.network when declared; impermanence wiring lives in
-# ./host-persistence.nix so the external module stays opt-in.
+# Container host: bridge, firewall, and updater wiring. Impermanence wiring
+# lives in ./host-persistence.nix so the external module stays opt-in.
 {
   config,
   lib,
-  options,
   ...
 }:
 let
@@ -101,32 +99,23 @@ in
     };
   };
 
-  config = lib.mkIf cfg.enable (
-    lib.mkMerge [
-      (lib.optionalAttrs (options ? my.network) {
-        my.network = {
-          inherit (cfg) subnet hostAddress;
-        };
-      })
-      {
-        networking = {
-          bridges.${cfg.bridge}.interfaces = lib.mkDefault [ ];
-          # extraForwardRules and per-container zt-*-egress tables require nftables.
-          nftables.enable = lib.mkDefault true;
-          firewall.extraForwardRules = ''
-            iifname "${cfg.bridge}" oifname "${cfg.bridge}" accept
-            iifname "${cfg.bridge}" accept
-            oifname "${cfg.bridge}" accept
-          '';
-        };
+  config = lib.mkIf cfg.enable {
+    networking = {
+      bridges.${cfg.bridge}.interfaces = lib.mkDefault [ ];
+      # extraForwardRules and per-container zt-*-egress tables require nftables.
+      nftables.enable = lib.mkDefault true;
+      firewall.extraForwardRules = ''
+        iifname "${cfg.bridge}" oifname "${cfg.bridge}" accept
+        iifname "${cfg.bridge}" accept
+        oifname "${cfg.bridge}" accept
+      '';
+    };
 
-        services.nix-gantry.updater = {
-          enable = true;
-          inherit (cfg) manifestUrl;
-          containers = lib.subtractLists cfg.excludeFromStandalone (lib.attrNames config.containers);
-          excludeFromNightly = cfg.excludeFromUpdater;
-        };
-      }
-    ]
-  );
+    services.nix-gantry.updater = {
+      enable = true;
+      inherit (cfg) manifestUrl;
+      containers = lib.subtractLists cfg.excludeFromStandalone (lib.attrNames config.containers);
+      excludeFromNightly = cfg.excludeFromUpdater;
+    };
+  };
 }

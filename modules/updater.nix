@@ -443,7 +443,7 @@ in
     };
     activateLast = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ "attic" ];
+      default = [ ];
       example = [ "attic" ];
       description = ''
         Containers activated sequentially in Phase 3 after all other changed

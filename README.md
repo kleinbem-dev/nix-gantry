@@ -117,10 +117,11 @@ so nix-gantry itself stays option-path-agnostic while the fleet keeps
 its own convention.
 
 Every container you build with `lib.mkContainer` can declare its own
-options under `services.nix-gantry.containers.<name>` or `my.containers.<name>`
-(with `enable` and, if it has persistent state, `hostDataDir`) —
-`nixosModules.host-persistence` derives tmpfs-backed persistence directories
-from that convention. See [`examples/`](examples/) for a working container preset.
+options under `services.nix-gantry.containers.<name>` (with `enable` and, if
+it has persistent state, `hostDataDir`) — `nixosModules.host-persistence`
+derives tmpfs-backed persistence directories from that convention. If your
+presets declare them elsewhere, point
+`services.nix-gantry.host.containerOptions` there. See [`examples/`](examples/) for a working container preset.
 
 ## Non-goals
 

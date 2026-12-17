@@ -50,23 +50,6 @@
 let
   inherit (pkgs.stdenv.hostPlatform) system;
 
-  # nixosModules.host mirrors subnet/hostAddress into my.network where a config
-  # declares it, as here. quickstart-eval covers a config without it.
-  shimModule =
-    { lib, ... }:
-    {
-      options.my.network = {
-        subnet = lib.mkOption {
-          type = lib.types.str;
-          default = "";
-        };
-        hostAddress = lib.mkOption {
-          type = lib.types.str;
-          default = "";
-        };
-      };
-    };
-
   demoCfg = {
     ip = "10.233.1.2/24";
     hostBridge = "cbr0";
@@ -99,7 +82,6 @@ let
     (inputs.nixpkgs.lib.nixosSystem {
       inherit system;
       modules = [
-        shimModule
         (
           { config, ... }:
           {
@@ -135,7 +117,6 @@ let
     inputs.nixpkgs.lib.nixosSystem {
       inherit system;
       modules = [
-        shimModule
         (
           { config, ... }:
           {
@@ -148,6 +129,7 @@ let
                   hostBridge = "cbr0";
                   tls = {
                     enable = true;
+                    pkiDir = "/var/lib/test-pki";
                     serverPort = 8080;
                     allowedClients = [ "web" ];
                     upstreams = [
@@ -235,7 +217,6 @@ let
       imports = [
         self.nixosModules.host
         self.nixosModules.updater
-        shimModule
         # The whole mkContainer result, not just `.containers`: the container@
         # unitConfig (ConditionPathExists, restart limits) and tmpfiles rules are
         # sibling keys. Without them container@demo fails instead of being skipped.
@@ -571,7 +552,6 @@ in
         imports = [
           self.nixosModules.host
           self.nixosModules.updater
-          shimModule
           (
             { config, ... }:
             self.lib.mkContainer {
@@ -638,7 +618,6 @@ in
       imports = [
         self.nixosModules.host
         self.nixosModules.updater
-        shimModule
         (
           { config, ... }:
           self.lib.mkContainer {
@@ -726,7 +705,6 @@ in
       imports = [
         self.nixosModules.host
         self.nixosModules.updater
-        shimModule
         (
           { config, ... }:
           self.lib.mkContainer {
@@ -923,8 +901,8 @@ in
     '';
   };
 
-  # Pure eval-level check: the quickstart host evaluates as shipped, without
-  # declaring my.network. CI otherwise only builds its factory half. The VM
+  # Pure eval-level check: the quickstart host evaluates as shipped. CI
+  # otherwise only builds its factory half. The VM
   # variant, since that is what the README's `nixos-rebuild build-vm` builds.
   quickstart-eval =
     let
@@ -1076,7 +1054,6 @@ in
       imports = [
         self.nixosModules.host
         self.nixosModules.updater
-        shimModule
         (mkTlsContainer "api"
           {
             ip = "10.233.5.3/24";
@@ -1087,6 +1064,7 @@ in
             };
             tls = {
               enable = true;
+              pkiDir = "/var/lib/test-pki";
               serverPort = 8080;
               allowedClients = [ "caller" ];
               airlock = true;
@@ -1121,6 +1099,7 @@ in
           };
           tls = {
             enable = true;
+            pkiDir = "/var/lib/test-pki";
             serverPort = 0;
             upstreams = [
               {
@@ -1158,7 +1137,7 @@ in
           }
         ];
       };
-      systemd.tmpfiles.rules = [ "L+ /nix/persist/pki/internal - - - - ${testPki}" ];
+      systemd.tmpfiles.rules = [ "L+ /var/lib/test-pki - - - - ${testPki}" ];
       environment.systemPackages = [
         pkgs.curl
         pkgs.python3
@@ -1385,7 +1364,11 @@ in
   host-persistence =
     let
       mkPersistEval =
-        forwardJournal:
+        {
+          forwardJournal ? true,
+          # Point containerOptions at the presets' own namespace too.
+          ownOptions ? true,
+        }:
         (inputs.nixpkgs.lib.nixosSystem {
           inherit system;
           modules = [
@@ -1440,6 +1423,9 @@ in
                         hostAddress = "10.233.9.1";
                         manifestUrl = "https://example.invalid/manifest.json";
                         journal.forward = forwardJournal;
+                        containerOptions = lib.mkIf ownOptions (
+                          config.services.nix-gantry.containers // config.my.containers
+                        );
                       };
                       containers.gantry-ns = {
                         enable = true;
@@ -1503,8 +1489,9 @@ in
             )
           ];
         }).config.environment.persistence."/persist".directories;
-      dirsWithJournal = mkPersistEval true;
-      dirsNoJournal = mkPersistEval false;
+      dirsWithJournal = mkPersistEval { };
+      dirsNoJournal = mkPersistEval { forwardJournal = false; };
+      dirsDefault = mkPersistEval { ownOptions = false; };
       expectedRoot = {
         directory = "/var/lib/on-root";
         mode = "0755";
@@ -1561,6 +1548,12 @@ in
           ""
         else
           throw "host-persistence: /var/log/containers must follow journal.forward"
+      }
+      ${
+        if builtins.elem expectedGantryNs dirsDefault && !(builtins.elem expectedRoot dirsDefault) then
+          ""
+        else
+          throw "host-persistence: containerOptions must default to services.nix-gantry.containers only"
       }
       touch $out
     '';
@@ -1907,7 +1900,6 @@ in
           inherit system;
           modules = [
             self.nixosModules.default
-            shimModule
             (
               { config, ... }:
               lib.mkMerge [
@@ -1985,6 +1977,37 @@ in
           ];
         }).config.containers.custom;
 
+      # TLS without pkiDir has no fallback path.
+      missingPkiDirFails =
+        !(builtins.tryEval
+          (inputs.nixpkgs.lib.nixosSystem {
+            inherit system;
+            modules = [
+              (
+                { config, ... }:
+                {
+                  inherit
+                    (self.lib.mkContainer {
+                      inherit config;
+                      name = "no-pki";
+                      cfg = {
+                        ip = "10.233.7.10/24";
+                        hostBridge = "cbr0";
+                        tls = {
+                          enable = true;
+                          serverPort = 8080;
+                        };
+                      };
+                    })
+                    containers
+                    ;
+                  system.stateVersion = "25.11";
+                }
+              )
+            ];
+          }).config.containers.no-pki.bindMounts."/etc/pki/internal/ca.crt".hostPath
+        ).success;
+
       badContainerNameFails =
         builtins.any
           (
@@ -2011,10 +2034,10 @@ in
     in
     pkgs.runCommandLocal "nix-gantry-module-options-check" { } ''
       ${if badContainerNameFails then "" else throw "module-options: _db container name was not rejected"}
+      ${if missingPkiDirFails then "" else throw "module-options: tls without pkiDir must fail"}
       ${
         if
           hostEval.services.nix-gantry.host.enable
-          && hostEval.my.network.subnet == "10.233.7.0/24"
           && hostEval.networking.nftables.enable
           &&
             hostEval.services.nix-gantry.updater.containers == [

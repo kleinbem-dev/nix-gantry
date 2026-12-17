@@ -5,9 +5,8 @@
     enable = lib.mkEnableOption "mTLS sidecar proxy for this container";
     pkiDir = lib.mkOption {
       type = lib.types.str;
-      default = "/nix/persist/pki/internal";
       example = "/etc/pki/internal";
-      description = "Host directory holding ca.crt and certs/<name>.{crt,key}, bind-mounted read-only into the container.";
+      description = "Host directory holding ca.crt and certs/<name>.{crt,key}, bind-mounted read-only into the container. Required with `enable`.";
     };
     serverPort = lib.mkOption {
       type = lib.types.int;

@@ -85,6 +85,41 @@ string
 
 
 
+## services\.nix-gantry\.host\.containerOptions
+
+
+
+Your containers’ option sets, keyed by container name, wherever your
+presets declare them\. Each enabled entry with a ` hostDataDir ` on tmpfs
+gets that directory persisted\. Entries that aren’t attribute sets are
+skipped\.
+
+
+
+*Type:*
+attribute set of raw value
+
+
+
+*Default:*
+
+```nix
+config.services.nix-gantry.containers or { }
+```
+
+
+
+*Example:*
+
+```nix
+config.my.containers
+```
+
+*Declared by:*
+ - [modules/host-persistence\.nix](https://github.com/kleinbem-dev/nix-gantry/blob/main/modules/host-persistence.nix)
+
+
+
 ## services\.nix-gantry\.host\.excludeFromStandalone
 
 
@@ -413,9 +448,7 @@ list of string
 *Default:*
 
 ```nix
-[
-  "attic"
-]
+[ ]
 ```
 
 
