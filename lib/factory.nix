@@ -498,7 +498,8 @@ in
     # The container's bridge port carries only its own IPv4 address, so root
     # inside can't add another one to dodge `ip saddr` matches (here and in
     # neighbours' client allowlists). VLAN tags would hide the frame from both
-    # rules; 0.0.0.0 stays for ARP probes. IPv6 isn't filtered.
+    # rules; 0.0.0.0 stays for ARP probes. The egress rules match IPv4 only, so
+    # with restrictLan IPv6 is dropped too: link-local would reach the host.
     tables = {
       "zt-${name}-spoof" = {
         family = "bridge";
@@ -506,6 +507,7 @@ in
           chain prerouting {
             type filter hook prerouting priority filter; policy accept;
             iifname "${vethMatch}" ether type { 8021q, 8021ad } counter drop
+            ${lib.optionalString hasEgress ''iifname "${vethMatch}" ether type ip6 counter drop''}
             iifname "${vethMatch}" ip saddr != ${containerIp} counter drop
             iifname "${vethMatch}" arp saddr ip != { ${containerIp}, 0.0.0.0 } counter drop
           }

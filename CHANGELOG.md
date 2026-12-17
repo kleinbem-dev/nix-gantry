@@ -50,6 +50,10 @@ See [README's Versioning section](README.md#versioning) for what
   container to a private address on the host are dropped, except the bridge
   gateway and `lanAllowlist`. A container that used a host service on another
   address needs it in `lanAllowlist`.
+- A `restrictLan` container's bridge port drops all IPv6. The egress rules
+  match IPv4 only, so the container could reach any port the host opens on
+  its bridge over the host's IPv6 link-local address. Containers without
+  `restrictLan` keep IPv6.
 - `manifestUrl` is quoted for the shell, so a URL with `$`, quotes or spaces
   reaches `curl` as written.
 - `publish-manifest` works with Nix 2.35+, which fails `nix path-info --store`

@@ -21,8 +21,8 @@
 #                         foreign cert rejection), routed `egress.lanAllowlist`
 #                         pass vs RFC1918 drop, the host's own addresses (LAN
 #                         dropped, gateway kept unless `allowGateway = false`),
-#                         a spoofed source dropped at the bridge port, and
-#                         `tls.airlock`.
+#                         a spoofed source and IPv6 to the host's link-local
+#                         dropped at the bridge port, and `tls.airlock`.
 #   quickstart-eval       eval: examples/flake.nix quickstart VM evaluates cleanly.
 #   podman-nesting        eval: usesPodman wires storage mount, CAP_BPF, /dev/fuse.
 #   egress-replies        eval: egress replies are accepted before the LAN drop.
@@ -1252,17 +1252,33 @@ in
 
       # The host's own addresses go through input: restrictLan drops its LAN-side
       # address but keeps the bridge gateway, unless `allowGateway = false`.
-      host.succeed("systemd-run --unit=host-http8000 ${pkgs.python3}/bin/python3 -m http.server 8000 --directory /tmp/lan-srv")
+      # Dual-stack, for the IPv6 check below.
+      host.succeed("systemd-run --unit=host-http8000 ${pkgs.python3}/bin/python3 -m http.server 8000 --bind :: --directory /tmp/lan-srv")
       host.wait_until_succeeds("curl -fsS --max-time 2 http://10.233.5.1:8000/ | grep -q lan-says-hi", timeout=timedelta(seconds=15))
       host.succeed("nixos-container run caller -- curl -fsS --max-time 5 http://10.233.5.1:8000/ | grep -q lan-says-hi")
       host.fail("nixos-container run caller -- curl -sS --max-time 2 http://192.168.99.1:8000/")
       host.fail("nixos-container run api -- curl -sS --max-time 2 http://10.233.5.1:8000/")
+
+      # The same host port over IPv6 link-local, which no `ip` rule matches.
+      ll = host.succeed("ip -6 -o addr show dev cbr0 scope link | awk '{print $4}' | cut -d/ -f1").strip()
+      assert ll.startswith("fe80:"), f"no link-local on cbr0: {ll!r}"
+      host.succeed(f"curl -gfsS --max-time 2 'http://[{ll}%25cbr0]:8000/' | grep -q lan-says-hi")
+      # Dropped silently, so curl times out (28).
+      for c in ["caller", "api"]:
+          host.succeed(f"rc=0; nixos-container run {c} -- curl -gsS --max-time 2 'http://[{ll}%25eth0]:8000/' >/dev/null 2>&1 || rc=$?; test \"$rc\" -eq 28")
 
       # `tls.airlock = true` on `api` permits its declared upstream target on :443,
       # while rejecting wrong ports or unlisted public IPs immediately.
       host.succeed("nixos-container run api -- curl -fsS --max-time 5 http://198.51.100.3:443/ | grep -q lan-says-hi")
       host.succeed("rc=0; nixos-container run api -- curl -sS --max-time 2 http://198.51.100.3:80/ >/dev/null 2>&1 || rc=$?; test \"$rc\" -eq 7")
       host.succeed("rc=0; nixos-container run api -- curl -sS --max-time 2 http://198.51.100.2:443/ >/dev/null 2>&1 || rc=$?; test \"$rc\" -eq 7")
+
+      # Control for the IPv6 check: without the bridge-port table it gets through.
+      host.succeed("nft delete table bridge zt-caller-spoof")
+      host.wait_until_succeeds(
+          f"nixos-container run caller -- curl -gfsS --max-time 2 'http://[{ll}%25eth0]:8000/' | grep -q lan-says-hi",
+          timeout=timedelta(seconds=15),
+      )
     '';
   };
 
