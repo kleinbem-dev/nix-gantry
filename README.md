@@ -90,6 +90,8 @@ build-vm` with no external infrastructure required.
 
 [`docs/OPTIONS.md`](docs/OPTIONS.md) — every `services.nix-gantry.host.*` and
 `services.nix-gantry.updater.*` option, generated from source.
+[`docs/MKCONTAINER.md`](docs/MKCONTAINER.md) — `lib.mkContainer`'s arguments
+and the `cfg` fields it reads.
 
 ## External requirements
 
@@ -117,10 +119,20 @@ so nix-gantry itself stays option-path-agnostic while the fleet keeps
 its own convention.
 
 Every container you build with `lib.mkContainer` can declare its own
-options under `services.nix-gantry.containers.<name>` or `my.containers.<name>`
-(with `enable` and, if it has persistent state, `hostDataDir`) —
-`nixosModules.host-persistence` derives tmpfs-backed persistence directories
-from that convention. See [`examples/`](examples/) for a working container preset.
+options under `services.nix-gantry.containers.<name>` (with `enable` and, if
+it has persistent state, `hostDataDir`) — `nixosModules.host-persistence`
+derives tmpfs-backed persistence directories from that convention. If your
+presets declare them elsewhere, point
+`services.nix-gantry.host.containerOptions` there.
+
+A standalone container runs the closure your factory built, so a container
+setting made only on the deploying host has no effect. `lib.containerParity`
+finds those: `check { hosts, factory, optionPath ? [ "services" "nix-gantry"
+"containers" ] }` rebuilds the factory's closure of each container a host
+pulls with that host's settings and returns a message for every one that
+differs. Settings that stay on the host, such as `hostDataDir`, don't count.
+Wrap it in a flake check; one per host keeps the evaluation's memory in
+bounds. See [`examples/`](examples/) for a working container preset.
 
 ## Non-goals
 

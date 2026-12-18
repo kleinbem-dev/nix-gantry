@@ -197,6 +197,7 @@
         tlsOptions = import ./lib/tls-options.nix;
         oidcOptions = import ./lib/oidc-options.nix;
         egressOptions = import ./lib/egress-options.nix;
+        containerParity = import ./lib/container-parity.nix { inherit lib; };
       };
 
       nixosModules = {

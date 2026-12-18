@@ -85,6 +85,41 @@ string
 
 
 
+## services\.nix-gantry\.host\.containerOptions
+
+
+
+Your containers’ option sets, keyed by container name, wherever your
+presets declare them\. Each enabled entry with a ` hostDataDir ` on tmpfs
+gets that directory persisted\. Entries that aren’t attribute sets are
+skipped\.
+
+
+
+*Type:*
+attribute set of raw value
+
+
+
+*Default:*
+
+```nix
+config.services.nix-gantry.containers or { }
+```
+
+
+
+*Example:*
+
+```nix
+config.my.containers
+```
+
+*Declared by:*
+ - [modules/host-persistence\.nix](https://github.com/kleinbem-dev/nix-gantry/blob/main/modules/host-persistence.nix)
+
+
+
 ## services\.nix-gantry\.host\.excludeFromStandalone
 
 
@@ -154,12 +189,20 @@ list of string
 
 
 
-Host bridge IP on the container subnet\.
+Host bridge IP on the container subnet\. nix-gantry doesn’t read it or assign it to the bridge\.
 
 
 
 *Type:*
-string
+null or string
+
+
+
+*Default:*
+
+```nix
+null
+```
 
 
 
@@ -319,12 +362,20 @@ string
 
 
 
-Container subnet CIDR\.
+Container subnet CIDR\. nix-gantry doesn’t read it; it’s a place for your own bridge or firewall config to take it from\.
 
 
 
 *Type:*
-string
+null or string
+
+
+
+*Default:*
+
+```nix
+null
+```
 
 
 
@@ -413,9 +464,7 @@ list of string
 *Default:*
 
 ```nix
-[
-  "attic"
-]
+[ ]
 ```
 
 

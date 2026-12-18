@@ -38,7 +38,15 @@ let
   # ─── mTLS Sidecar Configuration ─────────────────────────────
   tlsCfg = cfg.tls or { };
   hasTls = tlsCfg.enable or false;
-  pkiDir = tlsCfg.pkiDir or "/nix/persist/pki/internal";
+  # Unset under lib.tlsOptions too, where the attribute exists but throws.
+  pkiDir =
+    let
+      r = builtins.tryEval (tlsCfg.pkiDir or null);
+    in
+    if r.success && r.value != null then
+      r.value
+    else
+      throw "nix-gantry (${name}): tls.enable needs tls.pkiDir, the host directory with ca.crt and certs/${name}.{crt,key}.";
   serverPort = if hasTls then (tlsCfg.serverPort or 0) else 0;
   upstreams = if hasTls then (tlsCfg.upstreams or [ ]) else [ ];
   allowedClients = tlsCfg.allowedClients or [ ];
@@ -121,9 +129,7 @@ let
     } - -";
 
   updaterList = config.services.nix-gantry.updater.containers or [ ];
-  isStandalone =
-    builtins.elem name updaterList
-    || (cfg.standaloneRunner or config.my.containers.standaloneRunner or false);
+  isStandalone = builtins.elem name updaterList || (cfg.standaloneRunner or false);
 
   # Derive network values from cfg.ip so standalone closures remain host-agnostic.
   containerIp = lib.head (lib.splitString "/" cfg.ip);

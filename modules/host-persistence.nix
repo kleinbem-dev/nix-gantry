@@ -7,9 +7,22 @@
 }:
 let
   cfg = config.services.nix-gantry.host;
-  containersAttr = (config.my.containers or { }) // (config.services.nix-gantry.containers or { });
+  containersAttr = cfg.containerOptions;
 in
 {
+  options.services.nix-gantry.host.containerOptions = lib.mkOption {
+    type = lib.types.attrsOf lib.types.raw;
+    default = config.services.nix-gantry.containers or { };
+    defaultText = lib.literalExpression "config.services.nix-gantry.containers or { }";
+    example = lib.literalExpression "config.my.containers";
+    description = ''
+      Your containers' option sets, keyed by container name, wherever your
+      presets declare them. Each enabled entry with a `hostDataDir` on tmpfs
+      gets that directory persisted. Entries that aren't attribute sets are
+      skipped.
+    '';
+  };
+
   config = lib.mkIf (cfg.enable && cfg.enablePersistence) {
     # Persist only hostDataDirs backed by tmpfs; bind-mounting one already on a
     # persistent disk (e.g. /mnt/data) hides that disk behind the root persist volume.
@@ -46,7 +59,7 @@ in
           name:
           let
             container = containersAttr.${name};
-            dir = container.hostDataDir or null;
+            dir = if lib.isAttrs container then container.hostDataDir or null else null;
           in
           lib.optional ((container.enable or false) && dir != null && onTmpfs dir) (persistedDir dir)
         ) (lib.attrNames containersAttr);

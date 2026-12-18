@@ -5,7 +5,28 @@ See [README's Versioning section](README.md#versioning) for what
 
 ## Unreleased
 
+**Breaking:**
+- nix-gantry no longer reads or writes `my.*` options:
+  - `nixosModules.host` doesn't set `my.network.subnet`/`hostAddress`. Set them
+    from `services.nix-gantry.host` yourself if you use them.
+  - `nixosModules.host-persistence` reads `services.nix-gantry.host.containerOptions`
+    (default: `services.nix-gantry.containers`) instead of also reading
+    `my.containers`. To keep the old behaviour, set
+    `containerOptions = (config.my.containers or { }) // (config.services.nix-gantry.containers or { });`.
+  - `lib.mkContainer` takes `standaloneRunner` from `cfg` only, no longer from
+    `my.containers.standaloneRunner`.
+- `tls.pkiDir` has no default: a container with `tls.enable` must set it.
+  It was `/nix/persist/pki/internal`.
+- `services.nix-gantry.updater.activateLast` defaults to `[ ]`, not
+  `[ "attic" ]`.
+
 **Added:**
+- `lib.containerParity`: `check` lists the containers whose settings on a
+  host build a different closure than the factory's (which is the one
+  deployed), `staleKnown` the entries of an accepted-differences list that no
+  longer name a pulled container.
+- `services.nix-gantry.host.containerOptions`: where `host-persistence` finds
+  each container's `enable` and `hostDataDir`.
 - `publish-manifest --no-build` doesn't build or fetch the containers: it reads
   each closure from the substituters (a dry-run realise into an empty store)
   and keeps the containers they hold completely. For a CI that builds and
@@ -21,6 +42,8 @@ See [README's Versioning section](README.md#versioning) for what
   either, for containers that use no host service.
 
 **Changed:**
+- `services.nix-gantry.host.subnet` and `hostAddress` are optional: with the
+  `my.network` mirror gone, nothing in nix-gantry reads them.
 - `publish-manifest` evaluates all containers in one `nix eval` and builds from
   the derivations it returns, instead of two evaluations per container. If that
   evaluation fails as a whole, it evaluates them one by one as before.
