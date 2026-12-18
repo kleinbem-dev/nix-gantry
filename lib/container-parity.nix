@@ -5,6 +5,15 @@
 # an option set on both sides have nothing to compare and are skipped. Both
 # return a list of messages, empty when everything matches.
 { lib }:
+let
+  # What the updater pulls: its list without OCI/podman names, which have no
+  # nspawn container.
+  pulled =
+    host:
+    lib.filter (c: host.config.containers ? ${c}) (
+      host.config.services.nix-gantry.updater.containers or [ ]
+    );
+in
 {
   check =
     {
@@ -54,13 +63,21 @@
         lib.mapAttrsToList (
           hostName: host:
           let
-            names = lib.filter (n: (optionsIn host) ? ${optionOf n} && (optionsIn factory) ? ${optionOf n}) (
-              host.config.services.nix-gantry.updater.containers or [ ]
-            );
+            names = lib.filter (
+              n:
+              factory.config.containers ? ${n}
+              && (optionsIn host) ? ${optionOf n}
+              && (optionsIn factory) ? ${optionOf n}
+            ) (pulled host);
+            # The factory builds the closure even where the host only runs it.
+            buildMode =
+              o: lib.optionalAttrs ((optionsIn factory).${o} ? standaloneRunner) { standaloneRunner = false; };
             withHostSettings = factory.extendModules {
               modules = [
                 (lib.setAttrByPath optionPath (
-                  lib.genAttrs (map optionOf names) (o: lib.mkForce (hostSettings host o // { enable = true; }))
+                  lib.genAttrs (map optionOf names) (
+                    o: lib.mkForce (hostSettings host o // { enable = true; } // buildMode o)
+                  )
                 ))
               ];
             };
@@ -99,11 +116,7 @@
           parts = lib.splitString "/" id;
           host = lib.head parts;
         in
-        !(
-          lib.length parts == 2
-          && hosts ? ${host}
-          && lib.elem (lib.last parts) (hosts.${host}.config.services.nix-gantry.updater.containers or [ ])
-        )
+        !(lib.length parts == 2 && hosts ? ${host} && lib.elem (lib.last parts) (pulled hosts.${host}))
       ) known
     );
 }

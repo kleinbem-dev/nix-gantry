@@ -42,8 +42,9 @@
 #                         --no-build closure walk, one-by-one eval fallback, -- args.
 #   container-parity      eval: lib.containerParity flags a host setting that
 #                         changes the closure, not a host-side one or an unset
-#                         tls.pkiDir; skips a container without options; known
-#                         and stale-known entries.
+#                         tls.pkiDir; skips a container without options or an
+#                         OCI name; host standaloneRunner; known and stale-known
+#                         entries.
 #   options-doc-freshness check: docs/OPTIONS.md matches packages.options-doc.
 {
   pkgs,
@@ -2567,6 +2568,10 @@ in
               type = lib.types.nullOr lib.types.str;
               default = null;
             };
+            standaloneRunner = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+            };
           }
           # TLS off: its pkiDir stays unset on both sides.
           // self.lib.tlsOptions { inherit lib; };
@@ -2616,15 +2621,19 @@ in
                 updater = {
                   enable = true;
                   manifestUrl = "https://example.invalid/manifest.json";
+                  # oci-job has no nspawn container, so the updater drops it.
                   containers = [
                     "greeter"
                     "plain"
+                    "oci-job"
                   ];
                 };
                 containers.greeter = {
                   enable = true;
                   inherit greeting;
                   hostDataDir = "/var/lib/greeter";
+                  # The factory still has to build, not point at /var/lib/machines.
+                  standaloneRunner = true;
                 };
               };
               system.stateVersion = "25.11";
@@ -2643,6 +2652,7 @@ in
         known = [
           "dev/greeter"
           "dev/gone"
+          "dev/oci-job"
           "nohost/greeter"
         ];
       };
@@ -2675,10 +2685,10 @@ in
           throw "container-parity: a known pair that matches now wasn't reported"
       }
       ${
-        if lib.length stale == 2 then
+        if lib.length stale == 3 then
           ""
         else
-          throw "container-parity: staleKnown should flag dev/gone and nohost/greeter: ${builtins.toJSON stale}"
+          throw "container-parity: staleKnown should flag dev/gone, dev/oci-job and nohost/greeter: ${builtins.toJSON stale}"
       }
       touch $out
     '';
