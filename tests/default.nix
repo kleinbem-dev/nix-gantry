@@ -2572,6 +2572,8 @@ in
               type = lib.types.bool;
               default = false;
             };
+            # No default and left unset on both sides.
+            token = lib.mkOption { type = lib.types.str; };
           }
           # TLS off: its pkiDir stays unset on both sides.
           // self.lib.tlsOptions { inherit lib; };

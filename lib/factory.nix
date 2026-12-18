@@ -38,9 +38,15 @@ let
   # ─── mTLS Sidecar Configuration ─────────────────────────────
   tlsCfg = cfg.tls or { };
   hasTls = tlsCfg.enable or false;
+  # Unset under lib.tlsOptions too, where the attribute exists but throws.
   pkiDir =
-    tlsCfg.pkiDir
-      or (throw "nix-gantry (${name}): tls.enable needs tls.pkiDir, the host directory with ca.crt and certs/${name}.{crt,key}.");
+    let
+      r = builtins.tryEval (tlsCfg.pkiDir or null);
+    in
+    if r.success && r.value != null then
+      r.value
+    else
+      throw "nix-gantry (${name}): tls.enable needs tls.pkiDir, the host directory with ca.crt and certs/${name}.{crt,key}.";
   serverPort = if hasTls then (tlsCfg.serverPort or 0) else 0;
   upstreams = if hasTls then (tlsCfg.upstreams or [ ]) else [ ];
   allowedClients = tlsCfg.allowedClients or [ ];

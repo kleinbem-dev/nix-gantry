@@ -39,8 +39,17 @@ in
       optionsIn = system: lib.attrByPath optionPath { } system.config;
 
       # Packages stay the factory's: their defaults come from each system's own
-      # pkgs, and a factory may carry overlays the hosts don't.
-      hostSettings = host: o: lib.filterAttrs (_: v: !(lib.isDerivation v)) (optionsIn host).${o};
+      # pkgs, and a factory may carry overlays the hosts don't. Options left
+      # unset (no default) stay unset in the factory too.
+      hostSettings =
+        host: o:
+        lib.filterAttrs (
+          _: v:
+          let
+            r = builtins.tryEval v;
+          in
+          r.success && !(lib.isDerivation r.value)
+        ) (optionsIn host).${o};
 
       # Leaf by leaf, so an option unset on both sides (no default) counts as equal.
       sameValue =
