@@ -42,6 +42,8 @@ See [README's Versioning section](README.md#versioning) for what
   either, for containers that use no host service.
 
 **Changed:**
+- `services.nix-gantry.host.subnet` and `hostAddress` are optional: with the
+  `my.network` mirror gone, nothing in nix-gantry reads them.
 - `publish-manifest` evaluates all containers in one `nix eval` and builds from
   the derivations it returns, instead of two evaluations per container. If that
   evaluation fails as a whole, it evaluates them one by one as before.

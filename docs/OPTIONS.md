@@ -189,12 +189,20 @@ list of string
 
 
 
-Host bridge IP on the container subnet\.
+Host bridge IP on the container subnet\. nix-gantry doesn’t read it or assign it to the bridge\.
 
 
 
 *Type:*
-string
+null or string
+
+
+
+*Default:*
+
+```nix
+null
+```
 
 
 
@@ -354,12 +362,20 @@ string
 
 
 
-Container subnet CIDR\.
+Container subnet CIDR\. nix-gantry doesn’t read it; it’s a place for your own bridge or firewall config to take it from\.
 
 
 
 *Type:*
-string
+null or string
+
+
+
+*Default:*
+
+```nix
+null
+```
 
 
 

@@ -13,14 +13,16 @@ in
     enable = lib.mkEnableOption "container host bridge networking and updater wiring";
 
     subnet = lib.mkOption {
-      type = lib.types.str;
-      description = "Container subnet CIDR.";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Container subnet CIDR. nix-gantry doesn't read it; it's a place for your own bridge or firewall config to take it from.";
       example = "10.85.48.0/24";
     };
 
     hostAddress = lib.mkOption {
-      type = lib.types.str;
-      description = "Host bridge IP on the container subnet.";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "Host bridge IP on the container subnet. nix-gantry doesn't read it or assign it to the bridge.";
       example = "10.85.48.1";
     };
 
