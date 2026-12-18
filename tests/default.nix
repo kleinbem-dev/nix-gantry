@@ -40,6 +40,9 @@
 #   publish-manifest-cli  sandbox check: nix-gantry CLI subcommands/validation/
 #                         discovery + publish-manifest union, per-path sigs, errors,
 #                         --no-build closure walk, one-by-one eval fallback, -- args.
+#   container-parity      eval: lib.containerParity flags a host setting that
+#                         changes the closure, not a host-side one; known and
+#                         stale-known entries.
 #   options-doc-freshness check: docs/OPTIONS.md matches packages.options-doc.
 {
   pkgs,
@@ -2542,6 +2545,124 @@ in
 
         touch $out
       '';
+
+  container-parity =
+    let
+      parity = self.lib.containerParity;
+      # `greeting` ends up in the closure, `hostDataDir` stays on the host.
+      preset =
+        { config, lib, ... }:
+        let
+          cfg = config.services.nix-gantry.containers.greeter;
+        in
+        {
+          options.services.nix-gantry.containers.greeter = {
+            enable = lib.mkEnableOption "greeter";
+            greeting = lib.mkOption {
+              type = lib.types.str;
+              default = "hello";
+            };
+            hostDataDir = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+            };
+          };
+          config = lib.mkIf cfg.enable (
+            self.lib.mkContainer {
+              inherit config;
+              name = "greeter";
+              cfg = cfg // {
+                ip = "10.233.10.2/24";
+                hostBridge = "cbr0";
+              };
+              innerConfig.environment.etc.greeting.text = cfg.greeting;
+            }
+          );
+        };
+      factory = inputs.nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          preset
+          {
+            services.nix-gantry.containers.greeter.enable = true;
+            system.stateVersion = "25.11";
+          }
+        ];
+      };
+      mkHost =
+        greeting:
+        inputs.nixpkgs.lib.nixosSystem {
+          inherit system;
+          modules = [
+            self.nixosModules.updater
+            preset
+            {
+              services.nix-gantry = {
+                updater = {
+                  enable = true;
+                  manifestUrl = "https://example.invalid/manifest.json";
+                  containers = [ "greeter" ];
+                };
+                containers.greeter = {
+                  enable = true;
+                  inherit greeting;
+                  hostDataDir = "/var/lib/greeter";
+                };
+              };
+              system.stateVersion = "25.11";
+            }
+          ];
+        };
+      check =
+        greeting: known:
+        parity.check {
+          hosts.dev = mkHost greeting;
+          inherit factory known;
+        };
+      drifted = check "hi" [ ];
+      stale = parity.staleKnown {
+        hosts.dev = mkHost "hello";
+        known = [
+          "dev/greeter"
+          "dev/gone"
+          "nohost/greeter"
+        ];
+      };
+    in
+    pkgs.runCommandLocal "nix-gantry-container-parity-check" { } ''
+      ${
+        if check "hello" [ ] == [ ] then "" else throw "container-parity: host-side hostDataDir was flagged"
+      }
+      ${
+        if
+          lib.length drifted == 1
+          && lib.hasInfix "dev/greeter" (lib.head drifted)
+          && lib.hasInfix "greeting" (lib.head drifted)
+        then
+          ""
+        else
+          throw "container-parity: a host-only greeting wasn't flagged: ${builtins.toJSON drifted}"
+      }
+      ${
+        if check "hi" [ "dev/greeter" ] == [ ] then
+          ""
+        else
+          throw "container-parity: a known pair was flagged"
+      }
+      ${
+        if lib.length (check "hello" [ "dev/greeter" ]) == 1 then
+          ""
+        else
+          throw "container-parity: a known pair that matches now wasn't reported"
+      }
+      ${
+        if lib.length stale == 2 then
+          ""
+        else
+          throw "container-parity: staleKnown should flag dev/gone and nohost/greeter: ${builtins.toJSON stale}"
+      }
+      touch $out
+    '';
 
   options-doc-freshness =
     pkgs.runCommandLocal "nix-gantry-options-doc-freshness-check"

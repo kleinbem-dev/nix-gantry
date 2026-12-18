@@ -21,6 +21,10 @@ See [README's Versioning section](README.md#versioning) for what
   `[ "attic" ]`.
 
 **Added:**
+- `lib.containerParity`: `check` lists the containers whose settings on a
+  host build a different closure than the factory's (which is the one
+  deployed), `staleKnown` the entries of an accepted-differences list that no
+  longer name a pulled container.
 - `services.nix-gantry.host.containerOptions`: where `host-persistence` finds
   each container's `enable` and `hostDataDir`.
 - `publish-manifest --no-build` doesn't build or fetch the containers: it reads
