@@ -11,8 +11,8 @@ See [README's Versioning section](README.md#versioning) for what
     from `services.nix-gantry.host` yourself if you use them.
   - `nixosModules.host-persistence` reads `services.nix-gantry.host.containerOptions`
     (default: `services.nix-gantry.containers`) instead of also reading
-    `my.containers`. Set `containerOptions = config.my.containers;` to keep the
-    old behaviour.
+    `my.containers`. To keep the old behaviour, set
+    `containerOptions = (config.my.containers or { }) // (config.services.nix-gantry.containers or { });`.
   - `lib.mkContainer` takes `standaloneRunner` from `cfg` only, no longer from
     `my.containers.standaloneRunner`.
 - `tls.pkiDir` has no default: a container with `tls.enable` must set it.

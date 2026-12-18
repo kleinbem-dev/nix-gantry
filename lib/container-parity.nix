@@ -1,8 +1,9 @@
 # A standalone container runs the closure the factory built, so a container
 # setting on the deploying host only takes effect if the factory has it too.
 # For every container a host pulls, `check` rebuilds the factory's closure
-# with the host's settings and compares the derivations. Both return a list
-# of messages, empty when everything matches.
+# with the host's settings and compares the derivations. Containers without
+# an option set on both sides have nothing to compare and are skipped. Both
+# return a list of messages, empty when everything matches.
 { lib }:
 {
   check =
@@ -32,11 +33,30 @@
       # pkgs, and a factory may carry overlays the hosts don't.
       hostSettings = host: o: lib.filterAttrs (_: v: !(lib.isDerivation v)) (optionsIn host).${o};
 
+      # Leaf by leaf, so an option unset on both sides (no default) counts as equal.
+      sameValue =
+        a: b:
+        let
+          ra = builtins.tryEval a;
+          rb = builtins.tryEval b;
+        in
+        if !ra.success || !rb.success then
+          ra.success == rb.success
+        else if lib.isAttrs a && lib.isAttrs b && !lib.isDerivation a && !lib.isDerivation b then
+          lib.attrNames a == lib.attrNames b && lib.all (k: sameValue a.${k} b.${k}) (lib.attrNames a)
+        else
+          let
+            r = builtins.tryEval (a == b);
+          in
+          r.success && r.value;
+
       pairs = lib.concatLists (
         lib.mapAttrsToList (
           hostName: host:
           let
-            names = host.config.services.nix-gantry.updater.containers or [ ];
+            names = lib.filter (n: (optionsIn host) ? ${optionOf n} && (optionsIn factory) ? ${optionOf n}) (
+              host.config.services.nix-gantry.updater.containers or [ ]
+            );
             withHostSettings = factory.extendModules {
               modules = [
                 (lib.setAttrByPath optionPath (
@@ -48,13 +68,9 @@
               system: name: builtins.unsafeDiscardStringContext system.config.containers.${name}.path.drvPath;
             differing =
               o:
-              lib.filter (
-                k:
-                let
-                  same = builtins.tryEval ((optionsIn host).${o}.${k} == (optionsIn factory).${o}.${k});
-                in
-                !(same.success && same.value)
-              ) (lib.attrNames (hostSettings host o));
+              lib.filter (k: !(sameValue (optionsIn host).${o}.${k} (optionsIn factory).${o}.${k})) (
+                lib.attrNames (hostSettings host o)
+              );
           in
           map (name: {
             id = "${hostName}/${name}";

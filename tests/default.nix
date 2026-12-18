@@ -41,8 +41,9 @@
 #                         discovery + publish-manifest union, per-path sigs, errors,
 #                         --no-build closure walk, one-by-one eval fallback, -- args.
 #   container-parity      eval: lib.containerParity flags a host setting that
-#                         changes the closure, not a host-side one; known and
-#                         stale-known entries.
+#                         changes the closure, not a host-side one or an unset
+#                         tls.pkiDir; skips a container without options; known
+#                         and stale-known entries.
 #   options-doc-freshness check: docs/OPTIONS.md matches packages.options-doc.
 {
   pkgs,
@@ -2566,7 +2567,9 @@ in
               type = lib.types.nullOr lib.types.str;
               default = null;
             };
-          };
+          }
+          # TLS off: its pkiDir stays unset on both sides.
+          // self.lib.tlsOptions { inherit lib; };
           config = lib.mkIf cfg.enable (
             self.lib.mkContainer {
               inherit config;
@@ -2596,12 +2599,27 @@ in
           modules = [
             self.nixosModules.updater
             preset
+            # Pulled too, but built without an option set: nothing to compare.
+            (
+              { config, ... }:
+              self.lib.mkContainer {
+                inherit config;
+                name = "plain";
+                cfg = {
+                  ip = "10.233.10.3/24";
+                  hostBridge = "cbr0";
+                };
+              }
+            )
             {
               services.nix-gantry = {
                 updater = {
                   enable = true;
                   manifestUrl = "https://example.invalid/manifest.json";
-                  containers = [ "greeter" ];
+                  containers = [
+                    "greeter"
+                    "plain"
+                  ];
                 };
                 containers.greeter = {
                   enable = true;
@@ -2638,6 +2656,7 @@ in
           lib.length drifted == 1
           && lib.hasInfix "dev/greeter" (lib.head drifted)
           && lib.hasInfix "greeting" (lib.head drifted)
+          && !(lib.hasInfix "tls" (lib.head drifted))
         then
           ""
         else

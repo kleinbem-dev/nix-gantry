@@ -7,7 +7,8 @@ one element of `lib.mkMerge`), not only its `.containers`: it also sets the
 tables.
 
 ```nix
-{ config, lib, ... }:
+# nix-gantry is the flake input, e.g. passed in `specialArgs`.
+{ config, lib, nix-gantry, ... }:
 let
   cfg = config.services.nix-gantry.containers.hello;
 in
@@ -15,6 +16,10 @@ in
   options.services.nix-gantry.containers.hello = {
     enable = lib.mkEnableOption "hello";
     ip = lib.mkOption { type = lib.types.str; };
+    hostBridge = lib.mkOption {
+      type = lib.types.str;
+      default = "cbr0";
+    };
   }
   // nix-gantry.lib.egressOptions { inherit lib; };
 
@@ -26,8 +31,8 @@ in
 }
 ```
 
-Here `cfg` also needs `hostBridge`; set it in the host or wrap `mkContainer`
-to default it, as [`nix-presets`](https://github.com/kleinbem/nix-presets)
+To default fields like `hostBridge` for all your presets at once, wrap
+`mkContainer`, as [`nix-presets`](https://github.com/kleinbem/nix-presets)
 does.
 
 ## Arguments
@@ -79,7 +84,7 @@ does.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `hostDataDir` | unset | Host directory for the container's state. Created by tmpfiles; `nixosModules.host-persistence` persists it when it is on tmpfs. Mount it into the guest yourself with `bindMounts`. |
+| `hostDataDir` | unset | Host directory for the container's state, created by tmpfiles. Mount it into the guest yourself with `bindMounts`. On tmpfs it is lost on reboot unless `nixosModules.host-persistence` persists it: that needs `services.nix-gantry.host.enable` and `enablePersistence`, and the container's options in `services.nix-gantry.host.containerOptions`. |
 | `dataDirOwner`, `dataDirGroup` | `1000`, `100` | Owner and group of `hostDataDir` and `subDirs` when created. An existing directory keeps its owner. |
 | `gpuRenderNode` | unset | Render node for `enableGPU`, e.g. `"/dev/dri/renderD128"`. |
 
@@ -94,8 +99,9 @@ container isn't contained.
 | `egress.lanAllowlist` | `[ ]` | Addresses or subnets allowed anyway. |
 | `egress.allowGateway` | `true` | With `restrictLan`, still allow the host's address on the bridge. |
 
-Every container also gets a bridge-port table that drops IPv4 and ARP from
-any source address but its own, and VLAN-tagged frames.
+With `networking.nftables.enable` (which `nixosModules.host` sets), every
+container also gets a bridge-port table that drops IPv4 and ARP from any
+source address but its own, and VLAN-tagged frames.
 
 ### `tls` (mTLS sidecar)
 
@@ -107,7 +113,7 @@ and originates mutual TLS with certificates from an internal CA.
 | `tls.enable` | `false` | Run the sidecar and mount `ca.crt` and `certs/<name>.{crt,key}` from `pkiDir`. |
 | `tls.pkiDir` | required with `enable` | Host directory holding the CA and the container's certificate. |
 | `tls.serverPort` | `0` | Plain-HTTP port in the guest to serve as mTLS on `:443`; `0` for no inbound listener. |
-| `tls.allowedClients` | `[ ]` | Client certificate names (first DNS SAN) allowed inbound; others get a 403. Needs `serverPort`. |
+| `tls.allowedClients` | `[ ]` | Client certificate names (first DNS SAN) allowed inbound; others get a 403. Empty means no name check: any certificate from the internal CA gets in. Needs `serverPort`. |
 | `tls.upstreams` | `[ ]` | `{ name, target, port }`: `localhost:<port>` in the guest proxies to `<target>:443` over mTLS, checking the certificate is `name`'s. |
 | `tls.airlock` | `false` | Reject the guest's outbound traffic except to its own /24, its upstreams, loopback, mDNS and IPv6 link-local. |
 
