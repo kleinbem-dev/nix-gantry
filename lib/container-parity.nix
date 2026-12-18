@@ -92,11 +92,18 @@ in
             };
             drv =
               system: name: builtins.unsafeDiscardStringContext system.config.containers.${name}.path.drvPath;
+            # Not the keys check overrides itself: setting them in the factory
+            # would be wrong advice.
             differing =
               o:
-              lib.filter (k: !(sameValue (optionsIn host).${o}.${k} (optionsIn factory).${o}.${k})) (
-                lib.attrNames (hostSettings host o)
-              );
+              lib.filter (
+                k:
+                !(lib.elem k [
+                  "enable"
+                  "standaloneRunner"
+                ])
+                && !(sameValue (optionsIn host).${o}.${k} (optionsIn factory).${o}.${k})
+              ) (lib.attrNames (hostSettings host o));
           in
           map (name: {
             id = "${hostName}/${name}";

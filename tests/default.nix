@@ -2669,6 +2669,7 @@ in
           && lib.hasInfix "dev/greeter" (lib.head drifted)
           && lib.hasInfix "greeting" (lib.head drifted)
           && !(lib.hasInfix "tls" (lib.head drifted))
+          && !(lib.hasInfix "standaloneRunner" (lib.head drifted))
         then
           ""
         else
