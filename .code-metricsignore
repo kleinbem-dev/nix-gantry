@@ -1,0 +1,4 @@
+# Generated lockfiles and docs excluded from code-metrics hotspots
+flake.lock
+examples/flake.lock
+docs/OPTIONS.md
