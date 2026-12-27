@@ -8,11 +8,11 @@ High-level delivery pipeline, module boundaries, and invariants for `nix-gantry`
 flowchart LR
   Factory["CI Factory Build (lib/factory.nix)"] --> Cache["Binary Cache (Attic / Cachix)"]
   Factory --> Publish["publish-manifest (.github/workflows/publish-manifest.yaml)"]
-  Publish --> Manifest["Signed/Verified JSON Manifest"]
+  Publish --> Manifest["Cache-Verified JSON Manifest"]
   Manifest --> Stage["Host Stage Timer (modules/updater.nix + bin/nix-gantry.sh)"]
   Cache --> Stage
   Stage --> Symlink["/var/lib/machines/<name>/current"]
-  Symlink --> Activate["Activate + Healthcheck + Rollback"]
+  Symlink --> Activate["Activate (Restart + Healthcheck + Rollback)"]
 ```
 
 ## Layout & Key Entry Points
@@ -30,5 +30,5 @@ flowchart LR
 
 1. **Zero evaluation on target hosts:** Hosts realise pre-built store paths from binary caches via `bin/nix-gantry.sh` and never evaluate flakes during updates.
 2. **Cache-verified manifests only:** `publish-manifest` verifies every closure path exists in the configured substituter before emitting a manifest.
-3. **Atomic stage-then-activate with rollback:** Staging never disturbs a running container; activation swaps the symlink, runs health checks, and rolls back automatically on failure.
+3. **Atomic stage-then-activate with rollback:** Staging realises the closure and swaps `/var/lib/machines/<name>/current` without disturbing the running container; activation restarts the container onto the staged closure, runs health checks, and rolls back automatically on failure.
 4. **Consumer-agnostic library:** `lib/factory.nix` never reads external fleet option paths, keeping `nix-gantry` reusable across unrelated NixOS configurations.

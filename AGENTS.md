@@ -16,6 +16,6 @@ Decoupled NixOS `systemd-nspawn` container delivery: CI builds and cache-verifie
 ## Conventions
 
 - **Option-path agnostic:** `lib/factory.nix` (`lib.mkContainer`) must never read fleet-specific option paths; required host fields (`cfg.hostBridge`, `cfg.gpuRenderNode`) are passed explicitly.
-- **Zero host evaluation:** Host-side `updater.nix` and `bin/nix-gantry.sh` rely strictly on `curl` + `nix-store --realise` against published manifests, never `nix eval` or `nix build`.
+- **Zero host evaluation:** Host-side `modules/updater.nix` and host subcommands of `bin/nix-gantry.sh` (`status`, `stage`, `activate`, `update`, `rollback`) rely strictly on `curl` + `nix-store --realise` against published manifests, never `nix eval` or `nix build` (only the CI-side `publish-manifest` subcommand evaluates/builds).
 - **Versioning:** Pre-`1.0` (`0.MINOR` = breaking, `0.PATCH` = non-breaking); keep `CHANGELOG.md` and `docs/OPTIONS.md` in sync with module option changes.
 - Run `nix flake check` before pushing.
