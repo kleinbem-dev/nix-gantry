@@ -5,6 +5,12 @@
 # path pushed just before this run, or collected since, would read wrongly.
 # Cache queries go through a narinfo cache that starts empty with each run.
 RUN_CACHE=""
+# shellcheck disable=SC2329 # invoked via EXIT trap
+_cleanup_run_cache() {
+  if [ -n "${RUN_CACHE:-}" ]; then
+    rm -rf -- "$RUN_CACHE" || true
+  fi
+}
 fresh() {
   if [ -n "$RUN_CACHE" ]; then
     # Nix reads NIX_CACHE_HOME first, and XDG_CACHE_HOME/nix without it.
@@ -272,8 +278,7 @@ cmd_publish_manifest() {
     echo "publish-manifest: can't create a temporary directory" >&2
     exit 1
   fi
-  # shellcheck disable=SC2064 # expand now: RUN_CACHE is global but set once
-  trap "rm -rf -- '$RUN_CACHE'" EXIT
+  trap _cleanup_run_cache EXIT
 
   local config_attr="${flake_ref}#nixosConfigurations.${config}.config.containers"
   # One evaluation for all containers instead of one each. tryEval turns a
