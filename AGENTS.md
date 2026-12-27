@@ -19,3 +19,10 @@ Decoupled NixOS `systemd-nspawn` container delivery: CI builds and cache-verifie
 - **Zero host evaluation:** Host-side `modules/updater.nix` and host subcommands of `bin/nix-gantry.sh` (`status`, `stage`, `activate`, `update`, `rollback`) rely strictly on `curl` + `nix-store --realise` against published manifests, never `nix eval` or `nix build` (only the CI-side `publish-manifest` subcommand evaluates/builds).
 - **Versioning:** Pre-`1.0` (`0.MINOR` = breaking, `0.PATCH` = non-breaking); keep `CHANGELOG.md` and `docs/OPTIONS.md` in sync with module option changes.
 - Run `nix flake check` before pushing.
+
+## Protected paths (human review required)
+
+Unattended runs must open `--draft` PRs without auto-merge for changes touching:
+- `modules/updater.nix`, `modules/updater-ctl.nix`, `modules/host.nix` (container activation, rollback, and nftables egress/spoof rules)
+- `lib/factory.nix`, `bin/nix-gantry.sh`
+- `.github/workflows/`
