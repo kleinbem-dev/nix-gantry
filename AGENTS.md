@@ -25,4 +25,4 @@ Decoupled NixOS `systemd-nspawn` container delivery: CI builds and cache-verifie
 Unattended runs must open `--draft` PRs without auto-merge for changes touching:
 - `modules/updater.nix`, `modules/updater-ctl.nix`, `modules/host.nix` (container activation, rollback, and nftables egress/spoof rules)
 - `lib/factory.nix`, `bin/nix-gantry.sh`
-- `.github/workflows/`
+- `.github/workflows/` and `AGENTS.md`
