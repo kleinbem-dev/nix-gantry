@@ -42,6 +42,13 @@ GANTRY_LIB_DIR="${NIX_GANTRY_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && p
 # shellcheck disable=SC1091
 source "$GANTRY_LIB_DIR/lib-publish.sh"
 
+validate_container() {
+  if [[ -z "${1:-}" || ! "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
+    echo "nix-gantry: invalid container name '${1:-}'" >&2
+    exit 1
+  fi
+}
+
 cmd_status() {
   local json=0 root=""
   local -a containers=()

@@ -1,13 +1,6 @@
 # shellcheck shell=bash
 # Closure verification, signature auditing, and manifest publishing helpers.
 
-validate_container() {
-  if [[ -z "${1:-}" || ! "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
-    echo "nix-gantry: invalid container name '${1:-}'" >&2
-    exit 1
-  fi
-}
-
 # Nix keeps a cache's "found" for 30 days and "not found" for an hour, so a
 # path pushed just before this run, or collected since, would read wrongly.
 # Cache queries go through a narinfo cache that starts empty with each run.
