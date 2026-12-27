@@ -20,9 +20,9 @@ flowchart LR
 | Path | Role | Key Entry Points |
 |---|---|---|
 | `flake.nix` | Flake interface exposing `lib`, `nixosModules`, `packages`, `apps`, and `checks`. | `flake.nix` |
-| `lib/` | Container builder (`lib/factory.nix`), closure-parity check (`lib/container-parity.nix`), and shared option types (`lib/egress-options.nix`, `lib/oidc-options.nix`, `lib/tls-options.nix`). | `lib/factory.nix`, `lib/container-parity.nix` |
-| `modules/` | Host-side NixOS modules for pull-based staging/activation (`modules/updater.nix`), networking/bridge (`modules/host.nix`), and opt-in impermanence (`modules/host-persistence.nix`). | `modules/updater.nix`, `modules/host.nix`, `modules/host-persistence.nix` |
-| `bin/nix-gantry.sh`, `package.nix` | Wrapped CLI implementing `publish-manifest`, `status`, `stage`, `activate`, `update`, and `rollback`. | `bin/nix-gantry.sh`, `package.nix` |
+| `lib/` | Container builder (`lib/factory.nix`), closure-parity check (`lib/container-parity.nix`), duration parser (`lib/duration.nix`), and shared option types (`lib/egress-options.nix`, `lib/oidc-options.nix`, `lib/tls-options.nix`). | `lib/factory.nix`, `lib/container-parity.nix`, `lib/duration.nix` |
+| `modules/` | Host-side NixOS modules for pull-based staging/activation (`modules/updater.nix`, `modules/updater-ctl.nix`), networking/bridge (`modules/host.nix`), and opt-in impermanence (`modules/host-persistence.nix`). | `modules/updater.nix`, `modules/updater-ctl.nix`, `modules/host.nix`, `modules/host-persistence.nix` |
+| `bin/nix-gantry.sh`, `bin/lib-publish.sh`, `package.nix` | Wrapped CLI implementing `publish-manifest` (`bin/lib-publish.sh`), `status`, `stage`, `activate`, `update`, and `rollback`. | `bin/nix-gantry.sh`, `bin/lib-publish.sh`, `package.nix` |
 | `tests/`, `examples/` | NixOS checks (`tests/default.nix`) and standalone end-to-end example flake (`examples/flake.nix`). | `tests/default.nix`, `examples/flake.nix` |
 | `docs/` | Generated option reference (`docs/OPTIONS.md`), `mkContainer` reference (`docs/MKCONTAINER.md`), and this overview. | `docs/OPTIONS.md`, `docs/MKCONTAINER.md` |
 

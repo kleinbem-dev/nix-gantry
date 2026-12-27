@@ -2307,7 +2307,7 @@ in
         ];
       }
       ''
-        SCRIPT=${../bin/nix-gantry.sh}
+        SCRIPT=${../bin}/nix-gantry.sh
         # Set by the caller: the run must override it too.
         export NIX_CACHE_HOME="$PWD/shared-cache"
         export SYSTEMCTL_LOG="$PWD/systemctl.log"
